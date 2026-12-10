@@ -1275,7 +1275,8 @@ def plan_approve_menu():
     settings = get_settings()
     items = PLANNER.shopping_list(plan, settings)
     need_ha()
-    existing = {i["summary"].split(" — ")[0].lower() for i in shopping_items() if i.get("status") != "completed"}
+    # already on the list, bought or not: a rebuild must not bring back what was just bought
+    existing = {i["summary"].split(" — ")[0].lower() for i in shopping_items()}
     added = []
     for entry in items:
         title = entry["name"]
