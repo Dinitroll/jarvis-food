@@ -715,7 +715,13 @@ def recipe_full(recipe, with_prices=True):
     return out
 
 
+def need_ha():
+    if HA is None:
+        raise ConnectionError("нет связи с Home Assistant")
+
+
 def shopping_items():
+    need_ha()
     resp = HA.call_service("todo", "get_items", {}, {"entity_id": SHOP_ENTITY}, return_response=True)
     return (resp or {}).get(SHOP_ENTITY, {}).get("items", [])
 
@@ -974,6 +980,12 @@ def main():
     init_db()
     BOOK = RecipeBook(DATA_DIR, db, meta_get, meta_set)
     token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:  # s6-overlay keeps the container env here, not in our env
+        try:
+            with open("/run/s6/container_environment/SUPERVISOR_TOKEN", encoding="utf-8") as fh:
+                token = fh.read().strip()
+        except OSError:
+            token = None
     if token:
         HA = HAClient(token, on_event=on_jarvis_event, event_type="jarvis_food_request")
         threading.Thread(target=HA.run_forever, daemon=True).start()
