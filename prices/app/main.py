@@ -800,6 +800,7 @@ def jarvis_action(action, data):
 
 
 def on_jarvis_event(data):
+    time.sleep(0.15)  # let the calling script reach its wait_for_trigger
     request_id = data.get("request_id")
     try:
         result = jarvis_action(data.get("action"), data)
