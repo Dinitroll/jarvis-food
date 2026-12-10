@@ -1106,6 +1106,9 @@ def _save_receipt_file(stamp, content, ext):
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, f"{stamp}.{ext}"), "wb") as fh:
         fh.write(content)
+    src = meta_get("receipt_src_" + stamp, {}) or {}
+    src["file"] = f"jarvis_food/receipts/{stamp}.{ext}"
+    meta_set("receipt_src_" + stamp, src)
     mime = {"jpg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}[ext]
     return {"media_content_id": f"media-source://media_source/local/jarvis_food/receipts/{stamp}.{ext}",
             "media_content_type": mime}
@@ -1161,6 +1164,7 @@ def recognize_receipt_url(url):
         raise ValueError("это не ссылка")
     url = match.group(0).rstrip(").,")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    meta_set("receipt_src_" + stamp, {"url": url})
     body, ctype, final = _http_get(url)
     pz = _pairzon_doc(final)
     if pz:
@@ -1315,6 +1319,13 @@ def import_receipt_from_checks(receipt):
     done = meta_get("imported_receipts", []) or []
     if receipt.get("id") in done:
         return {"skipped": "уже загружен"}
+    total = to_float(receipt.get("total"))
+    if total:
+        with db() as conn:
+            same = conn.execute("SELECT 1 FROM receipts WHERE substr(bought_at,1,10)=? AND abs(total-?)<0.01",
+                                (str(receipt.get("date") or "")[:10], total)).fetchone()
+        if same:  # the same receipt was already scanned here
+            return {"skipped": "такой чек уже есть в «Еде»"}
     items = []
     for it in receipt.get("items") or []:
         qty = to_float(it.get("qty")) or 1
@@ -1338,7 +1349,7 @@ def import_receipt_from_checks(receipt):
                       "amount": amount, "amount_unit": unit, "size": size, "category": cat,
                       "food": cat in vocab.FOOD_CATEGORIES or cat == "Другое"})
     result = confirm_receipt({"store": receipt.get("store"), "date": receipt.get("date"), "total": receipt.get("total"),
-                              "items": [i for i in items if i["food"]]})
+                              "items": [i for i in items if i["food"]]}, forward=False)
     done.append(receipt.get("id"))
     meta_set("imported_receipts", done[-500:])
     result.pop("spending", None)
@@ -1373,7 +1384,25 @@ def receipt_is_old(date):
         return False
 
 
-def confirm_receipt(data):
+def forward_to_checks(data, items):
+    """Keep the «Чеки» app in sync: it gets the receipt with its original (file or link), once."""
+    rid = str(data.get("id") or "")
+    if not rid or HA is None or rid.startswith("checks-"):
+        return
+    src = meta_get("receipt_src_" + rid, {}) or {}
+    payload = {"action": "import_from_food", "request_id": "food-" + rid, "receipt_id": "food-" + rid,
+               "store": data.get("store"), "date": data.get("date"), "total": to_float(data.get("total")),
+               "file": src.get("file"), "url": src.get("url"),
+               "items": [{"he": i.get("he"), "ru": i.get("ru") if i.get("ru") != "?" else "", "qty": to_float(i.get("qty")),
+                          "unit": i.get("unit"), "price": to_float(i.get("price")), "code": i.get("code"),
+                          "food": 1 if i.get("food", True) else 0} for i in items]}
+    try:
+        HA.fire_event("jarvis_checks_request", payload)
+    except Exception as exc:  # pylint: disable=broad-except
+        log.warning("forward to checks: %s", exc)
+
+
+def confirm_receipt(data, forward=True):
     """Save a checked receipt: pantry, tick the shopping list, Mania prices, spending."""
     store = (data.get("store") or "").strip()
     items = [i for i in data.get("items") or [] if i.get("keep", True) and (i.get("ru") or i.get("he"))]
@@ -1438,6 +1467,8 @@ def confirm_receipt(data):
                 manual_set(it["ru"], round(price, 2), punit, store if store.lower() in own else "Мания")
                 mania.append(it["ru"])
     meta_set("pantry_uids", from_list)
+    if forward:
+        forward_to_checks(data, items)
     return {"pantry": to_pantry, "ticked": ticked, "corrected": corrected, "mania_prices": mania, "total": total,
             "spending": spending()}
 
