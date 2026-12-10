@@ -2042,6 +2042,10 @@ class Handler(BaseHTTPRequestHandler):
                     log.exception("plan action failed")
                     return self._send(500, {"error": str(exc)})
                 return self._send(400, {"error": "неизвестное действие"})
+            if url.path == "/api/receipt/url" and data.get("debug"):
+                body, ctype, final = _http_get(data.get("url", ""))
+                return self._send(200, {"ctype": ctype, "final": final, "len": len(body),
+                                        "html": body.decode("utf-8", "replace")[:12000]})
             if url.path == "/api/receipt/url":
                 try:
                     return self._send(200, recognize_receipt_url(data.get("url", "")))
