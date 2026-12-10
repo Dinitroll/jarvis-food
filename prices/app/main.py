@@ -787,7 +787,7 @@ HA = None
 PANTRY = None
 MEDIA_DIR = os.environ.get("MEDIA_DIR", "/media")
 SHOP_ENTITY = os.environ.get("SHOP_ENTITY", "todo.shopping_list")
-PANTRY = {"соль", "масло", "специи", "сахар", "сода"}
+STAPLES = {"соль", "масло", "специи", "сахар", "сода"}
 
 
 def best_offer(hebrew):
@@ -805,7 +805,7 @@ def recipe_full(recipe, with_prices=True):
     out["ingredients"] = []
     for ing in recipe["ingredients"]:
         item = dict(ing)
-        if with_prices and ing.get("group") not in PANTRY:
+        if with_prices and ing.get("group") not in STAPLES:
             item["offer"] = best_offer(ing.get("he"))
         out["ingredients"].append(item)
     out["photo"] = BOOK.photo_info(recipe["id"])
@@ -1079,7 +1079,7 @@ def shopping_recipe(recipe):
     open_items = {i["summary"].split(" — ")[0].lower() for i in shopping_items() if i.get("status") == "needs_action"}
     added = []
     for ing in recipe["ingredients"]:
-        if ing.get("group") in PANTRY:
+        if ing.get("group") in STAPLES:
             continue
         name = ing["name"].split(" (")[0]
         if name.lower() in open_items:
