@@ -2044,8 +2044,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "неизвестное действие"})
             if url.path == "/api/receipt/url" and data.get("debug"):
                 body, ctype, final = _http_get(data.get("url", ""))
-                return self._send(200, {"ctype": ctype, "final": final, "len": len(body),
-                                        "html": body.decode("utf-8", "replace")[:12000]})
+                text = body.decode("utf-8", "replace")
+                hits = [text[max(0, mm.start() - 300): mm.end() + 500] for mm in
+                        re.finditer(r"API_VERSION\s*\+|ajax\(|getJSON|fetch\(|trigger\('foo'|\.trigger\(", text)]
+                return self._send(200, {"ctype": ctype, "final": final, "len": len(body), "hits": hits[:8],
+                                        "scripts": re.findall(r"<script[^>]+src=[\"']([^\"']+)", text)})
             if url.path == "/api/receipt/url":
                 try:
                     return self._send(200, recognize_receipt_url(data.get("url", "")))
