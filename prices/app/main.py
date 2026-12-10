@@ -1211,7 +1211,7 @@ def _pairzon_text(final_url):
     store = d.get("store") or {}
     business = store.get("business") or {}
     lines = [f"Сеть: {business.get('name') or ''}; филиал: {store.get('name') or ''}",
-             f"Дата: {d.get('date') or d.get('createdAt') or d.get('documentDate') or ''}",
+             "Дата: " + next((str(v) for k, v in d.items() if re.search("date|time|created", k, re.I) and v), ""),
              f"Итого: {d.get('total') or d.get('totalAmount') or ''}",
              "Товары (название | штрихкод | количество | вес кг | сумма | фасовка по базе цен):"]
     for it in d.get("items") or []:
