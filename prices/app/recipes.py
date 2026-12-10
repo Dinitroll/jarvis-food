@@ -52,6 +52,9 @@ GROUP_STEMS = {
     "майонез": ["майонез"],
     "сухари": ["сухар", "панировк"],
     "зелень": ["зелен", "укроп", "петруш", "кинз"],
+    "баклажан": ["баклажан"], "тыква": ["тыкв"], "батат": ["батат"], "фасоль": ["фасол"], "нут": ["нут"],
+    "кукуруза": ["кукуруз"], "шпинат": ["шпинат"], "брокколи": ["брокол"], "цветная капуста": ["цветн"],
+    "индейка": ["индейк"], "свинина": ["свин", "шейк"], "авокадо": ["авокад"], "оливки": ["оливк", "маслин"],
 }
 
 
@@ -137,26 +140,40 @@ class RecipeBook:
             "servings": int(recipe.get("servings") or 4),
             "days": int(recipe.get("days") or 1),
             "equipment": recipe.get("equipment") or ["плита"],
-            "ingredients": [
-                {
-                    "name": i.get("name", ""),
-                    "qty": i.get("qty", ""),
-                    "unit": i.get("unit", ""),
-                    "he": i.get("he", ""),
-                    "group": i.get("group") or (sorted(parse_have(i.get("name", ""))[0]) or [""])[0],
-                    "main": bool(i.get("main", True)),
-                }
-                for i in recipe["ingredients"]
-            ],
-            "steps": [
-                s if isinstance(s, dict) else {"text": str(s), "timer": 0} for s in recipe.get("steps") or []
-            ],
+            "ingredients": [self._ingredient(i) for i in recipe["ingredients"] if (i.get("name") or "").strip()],
+            "steps": [self._step(st) for st in recipe.get("steps") or [] if st],
             "user": True,
         }
         with self.db() as conn:
             conn.execute("INSERT OR REPLACE INTO user_recipes(id, data) VALUES (?, ?)",
                          (rid, json.dumps(clean, ensure_ascii=False)))
         return clean
+
+    @staticmethod
+    def _ingredient(i):
+        import vocab  # pylint: disable=import-outside-toplevel
+        name = (i.get("name") or "").strip()
+        group = i.get("group") or (sorted(parse_have(name)[0]) or [""])[0]
+        staple = group in ("соль", "масло", "специи", "сахар", "сода") or any(
+            w in _norm(name) for w in ("соль", "перец молот", "специ", "растительное масло", "по вкусу"))
+        qty = i.get("qty", "")
+        try:
+            qty = float(str(qty).replace(",", ".")) if str(qty).strip() else ""
+            qty = int(qty) if qty != "" and qty == int(qty) else qty
+        except ValueError:
+            pass
+        return {"name": name[:1].upper() + name[1:], "qty": qty, "unit": i.get("unit", ""),
+                "he": i.get("he") or vocab.lookup(name) or "",
+                "group": "специи" if staple and not i.get("group") else group,
+                "main": bool(i.get("main", not staple))}
+
+    @staticmethod
+    def _step(st):
+        if isinstance(st, dict):
+            return {"text": st.get("text", ""), "timer": int(st.get("timer") or 0)}
+        text = str(st).strip()
+        match = re.search(r"(\d+)\s*(?:мин|минут)", text)
+        return {"text": text, "timer": int(match.group(1)) if match else 0}
 
     def delete_user(self, rid):
         with self.db() as conn:

@@ -124,6 +124,9 @@
   .mrow .mc { font-size: 12px; color: var(--muted); white-space: nowrap; }
   .approve { position: sticky; bottom: 10px; width: 100%; padding: 14px; font-size: 16px; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
   .qhead { font-weight: 600; margin: 4px 0 2px; }
+  .ingrow { display: grid; grid-template-columns: minmax(0, 2fr) 60px 74px 28px; gap: 6px; margin-bottom: 6px; }
+  .ingrow input, .ingrow select { padding: 7px 8px; }
+  textarea { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; width: 100%; min-height: 120px; }
   .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
 </style>
 </head>
@@ -158,7 +161,10 @@
       <div id="haveinfo" class="muted" style="margin-top:6px"></div>
     </div>
     <div id="suggest"></div>
-    <input id="rsearch" placeholder="🔍 Найти блюдо: ризотто, плов…" autocomplete="off" style="margin-bottom:10px">
+    <div class="row" style="margin-bottom:10px">
+      <input id="rsearch" placeholder="🔍 Найти блюдо: ризотто, плов…" autocomplete="off">
+      <button class="btn" type="button" style="flex:none" onclick="editRecipe()">+ Свой</button>
+    </div>
     <div class="chips" id="rfilter"></div>
     <div class="chips" id="rflags" style="flex-wrap:wrap"></div>
     <div class="row" style="margin-bottom:10px">
@@ -689,6 +695,10 @@ window.openRecipe = async (id) => {
         <button class="btn primary" onclick="toList('${esc(r.id)}')">В список покупок</button>
         <button class="btn" onclick="cooked('${esc(r.id)}')">✓ Приготовили</button>
       </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" onclick="toMenu('${esc(r.id)}')">🗓 В меню</button>
+        ${r.user ? `<button class="btn" onclick="editRecipe('${esc(r.id)}')">✎ Изменить</button><button class="btn" style="flex:none;color:var(--danger)" onclick="deleteRecipe('${esc(r.id)}')">Удалить</button>` : ""}
+      </div>
       <div class="muted" style="margin-top:6px">✓ есть на складе · ◐ есть, но мало · ○ докупить. Соль, масло и специи в список не попадают. Цены «от» — самый дешёвый похожий товар, ориентир.</div>
     </div>
     <div class="card"><div style="font-weight:600;margin-bottom:4px">Как готовить</div>
@@ -1124,6 +1134,7 @@ window.clearDish = async (n, meal) => {
 window.pickDish = async (n, meal, id) => {
   closeSheet(); $("sheetok").style.display = "";
   await api("api/plan", {method: "POST", body: JSON.stringify({action: "swap", n, meal, id})});
+  if (!$("menu").classList.contains("on")) { toast("Поставлено в меню ✓"); return; }
   loadMenu();
 };
 const _closeSheet = window.closeSheet;
@@ -1205,6 +1216,72 @@ $("shall").onclick = () => {
   $("sheetok").textContent = "Удалить все";
   $("sheetok").onclick = async () => { closeSheet(); $("sheetok").textContent = "Удалить";
     loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({remove_all: true})})); toast("Список очищен"); };
+};
+
+// ---------- own recipe: create / edit ----------
+const UNITS = ["г", "кг", "шт", "мл", "л", "ст. л.", "ч. л.", "стакан", "пучок", "по вкусу"];
+function ingRow(i = {}) {
+  return `<div class="ingrow"><input placeholder="Продукт" value="${esc(i.name || "")}" class="in_n">
+    <input placeholder="кол." value="${esc(i.qty ?? "")}" class="in_q" inputmode="decimal">
+    <select class="in_u">${UNITS.map((u) => `<option ${u === (i.unit || "шт") ? "selected" : ""}>${u}</option>`).join("")}</select>
+    <button type="button" class="xbtn" onclick="this.parentElement.remove()" aria-label="Убрать">×</button></div>`;
+}
+window.editRecipe = async (id) => {
+  let r = {name: "", tags: ["второе"], meals: ["lunch", "dinner"], minutes: 30, servings: 4, days: 1, ingredients: [{}, {}, {}], steps: []};
+  if (id) r = await api("api/recipe?id=" + encodeURIComponent(id));
+  if (!$("recipes").classList.contains("on")) goTab("recipes");
+  $("rlist").style.display = "none"; $("rmenu").style.display = "none"; $("rdetail").style.display = "";
+  window.scrollTo(0, 0);
+  $("rdetail").innerHTML = `<button class="back" onclick="showList()">← Назад</button>
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:8px">${id ? "Изменить рецепт" : "Свой рецепт"}</div>
+      <input id="er_name" placeholder="Название: Баклажаны по-грузински" value="${esc(r.name)}" style="margin-bottom:8px">
+      <div class="chips" id="er_tags">${["суп", "второе", "завтрак", "салат", "выпечка"].map((t) => `<button type="button" class="${(r.tags || []).includes(t) ? "on" : ""}" data-v="${t}">${t}</button>`).join("")}</div>
+      <div class="chips" id="er_meals">${[["breakfast", "завтрак"], ["lunch", "обед"], ["dinner", "ужин"]].map(([k, l]) => `<button type="button" class="${(r.meals || []).includes(k) ? "on" : ""}" data-v="${k}">на ${l}</button>`).join("")}</div>
+      <div class="set"><label>Время, мин</label><input type="number" id="er_min" value="${r.minutes || 30}" min="1"></div>
+      <div class="set"><label>Порций</label><input type="number" id="er_serv" value="${r.servings || 4}" min="1"></div>
+      <div class="set"><label>Хватает на дней</label><select id="er_days"><option value="1" ${r.days == 1 ? "selected" : ""}>1</option><option value="2" ${r.days == 2 ? "selected" : ""}>2</option><option value="3" ${r.days == 3 ? "selected" : ""}>3</option></select></div>
+    </div>
+    <div class="card"><div style="font-weight:600;margin-bottom:8px">Ингредиенты</div>
+      <div id="er_ings">${(r.ingredients.length ? r.ingredients : [{}]).map(ingRow).join("")}</div>
+      <button class="btn" type="button" onclick="$('er_ings').insertAdjacentHTML('beforeend', ingRow())">+ продукт</button>
+      <div class="muted" style="margin-top:6px">Соль, масло и специи можно не писать или писать «по вкусу» — в список покупок они не попадут.</div></div>
+    <div class="card"><div style="font-weight:600;margin-bottom:8px">Как готовить</div>
+      <textarea id="er_steps" placeholder="Каждый шаг с новой строки. Время в шаге («тушить 20 мин») станет таймером.">${esc((r.steps || []).map((x) => x.text).join("\n"))}</textarea></div>
+    <button class="btn primary approve" onclick="saveRecipe('${esc(id || "")}', this)">Сохранить рецепт</button>`;
+  ["er_tags", "er_meals"].forEach((cid) => $(cid).onclick = (e) => { const b = e.target.closest("button"); if (b) b.classList.toggle("on"); });
+};
+window.saveRecipe = async (id, btn) => {
+  const name = $("er_name").value.trim();
+  if (!name) { toast("Напиши название"); return; }
+  const ingredients = [...document.querySelectorAll("#er_ings .ingrow")].map((row) => ({
+    name: row.querySelector(".in_n").value.trim(), qty: row.querySelector(".in_q").value.trim(), unit: row.querySelector(".in_u").value,
+  })).filter((i) => i.name);
+  if (!ingredients.length) { toast("Добавь хотя бы один продукт"); return; }
+  const on = (cid) => [...document.querySelectorAll(`#${cid} button.on`)].map((b) => b.dataset.v);
+  const body = {id: id || undefined, name, tags: on("er_tags").length ? on("er_tags") : ["второе"], meals: on("er_meals").length ? on("er_meals") : ["lunch", "dinner"],
+    minutes: Number($("er_min").value) || 30, servings: Number($("er_serv").value) || 4, days: Number($("er_days").value) || 1,
+    ingredients, steps: $("er_steps").value.split("\n").map((x) => x.trim()).filter(Boolean), photo_q: name};
+  btn.disabled = true;
+  try {
+    const r = await api("api/recipes", {method: "POST", body: JSON.stringify(body)});
+    toast("Рецепт сохранён ✓"); await loadRecipes(); openRecipe(r.id);
+  } catch (e) { btn.disabled = false; toast("Не сохранилось: " + e.message); }
+};
+window.deleteRecipe = (id) => {
+  $("sheettext").textContent = "Удалить этот рецепт?";
+  $("sheet").style.display = "flex";
+  $("sheetok").onclick = async () => { closeSheet(); await api("api/recipes?id=" + encodeURIComponent(id), {method: "DELETE"}); toast("Удалено"); await loadRecipes(); showList(); };
+};
+window.toMenu = async (id) => {
+  await loadPlan();
+  if (!PLAN || !PLAN.days) { toast("Меню на неделю ещё не составлено — вкладка «Меню»"); return; }
+  if (PLAN.status === "done") { toast("Меню уже утверждено — нажми «Новое меню» или «Пересобрать список» после замены"); }
+  $("sheettext").innerHTML = `<div style="font-weight:600;margin-bottom:8px">Куда поставить?</div><div style="max-height:55vh;overflow:auto">` +
+    PLAN.days.map((d, n) => Object.keys(d.meals).map((m) => `<div class="pitem" style="cursor:pointer" onclick="pickDish(${n}, '${m}', '${esc(id)}')">
+      <span>${esc(d.label)} · ${MEALS_RU[m].toLowerCase()}</span><span class="muted">${d.meals[m] ? esc(d.meals[m].name) : "пусто"}</span></div>`).join("")).join("") + "</div>";
+  $("sheetok").style.display = "none";
+  $("sheet").style.display = "flex";
 };
 loadRecipes().then(async () => { await loadPlan(); setRTab(PLAN && PLAN.days ? "menu" : "all"); });
 loadStatus();
