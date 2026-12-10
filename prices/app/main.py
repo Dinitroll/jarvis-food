@@ -497,7 +497,59 @@ def scheduler():
 # --------------------------------------------------------------------------
 
 
-def search(query, limit=15):
+
+# Russian words people say -> Hebrew words in chain item names.
+RU_PHRASES = {
+    "сливочное масло": "חמאה", "масло сливочное": "חמאה",
+    "подсолнечное масло": "שמן חמניות", "оливковое масло": "שמן זית",
+    "куриное филе": "חזה עוף", "филе курицы": "חזה עוף", "куриная грудка": "חזה עוף",
+    "куриные бедра": "ירכיים עוף", "томатная паста": "רסק עגבניות",
+    "овсяные хлопья": "שיבולת שועל", "сметана": "שמנת חמוצה", "сливки": "שמנת מתוקה",
+}
+RU_WORDS = {
+    "куриц": "עוף", "курин": "עוף", "курочк": "עוף", "цыпл": "עוף", "филе": "חזה",
+    "грудк": "חזה", "бедр": "ירכיים", "крыл": "כנפיים", "индейк": "הודו",
+    "говяд": "בקר", "говяж": "בקר", "телят": "עגל", "фарш": "טחון", "свин": "חזיר", "печен": "כבד",
+    "рыб": "דג", "лосос": "סלמון", "тунец": "טונה", "тунц": "טונה", "селед": "הרינג",
+    "молок": "חלב", "кефир": "קפיר", "йогурт": "יוגורט", "творог": "קוטג",
+    "сыр": "גבינה", "яйц": "ביצים", "хлеб": "לחם", "батон": "לחם", "лаваш": "לאפה",
+    "рис": "אורז", "гречк": "כוסמת", "макарон": "פסטה", "спагетт": "ספגטי",
+    "мук": "קמח", "сахар": "סוכר", "соль": "מלח", "картош": "תפוח אדמה",
+    "картоф": "תפוח אדמה", "лук": "בצל", "морков": "גזר", "свекл": "סלק",
+    "капуст": "כרוב", "помидор": "עגבני", "томат": "עגבני", "огур": "מלפפון",
+    "перец": "פלפל", "перц": "פלפל", "чеснок": "שום", "кабач": "קישוא",
+    "баклажан": "חציל", "яблок": "תפוח", "банан": "בננה", "апельсин": "תפוז",
+    "лимон": "לימון", "горох": "אפונה", "фасол": "שעועית", "чечевиц": "עדשים",
+    "овсян": "שיבולת שועל", "кофе": "קפה", "чай": "תה", "гриб": "פטריות",
+    "шампиньон": "פטריות", "укроп": "שמיר", "петруш": "פטרוזיליה", "кинз": "כוסברה",
+    "майонез": "מיונז", "кетчуп": "קטשופ", "масл": "שמן", "сметан": "שמנת חמוצה",
+    "сливк": "שמנת מתוקה", "кукуруз": "תירס", "консерв": "שימורי", "мед": "דבש",
+    "шоколад": "שוקולד", "печень": "עוגיות", "сок": "מיץ", "вод": "מים",
+}
+_CYR = re.compile(r"[а-яё]", re.I)
+
+
+def ru_to_he(query):
+    """Translate a Russian food query word by word. Returns (hebrew, unknown)."""
+    text = query.lower().replace("ё", "е").strip()
+    for phrase, he in RU_PHRASES.items():
+        if phrase.replace("ё", "е") in text:
+            text = text.replace(phrase.replace("ё", "е"), " " + he + " ")
+    out, unknown = [], []
+    keys = sorted(RU_WORDS, key=len, reverse=True)
+    for word in text.split():
+        if not _CYR.search(word):
+            out.append(word)
+            continue
+        he = next((RU_WORDS[k] for k in keys if word.startswith(k)), None)
+        if he:
+            out.append(he)
+        else:
+            unknown.append(word)
+    return " ".join(out), unknown
+
+
+def search(query, limit=15, manual_query=None):
     words = [w for w in re.split(r"\s+", query.strip()) if w]
     if not words:
         return []
@@ -511,10 +563,12 @@ def search(query, limit=15):
                 ORDER BY i.price LIMIT 2000""",
             params,
         ).fetchall()
-        manual = conn.execute(
-            f"SELECT * FROM manual WHERE {' AND '.join(['name LIKE ?'] * len(words))}",
-            params,
-        ).fetchall()
+        # SQLite LIKE ignores case only for ASCII, so match Cyrillic in Python.
+        mwords = [w.casefold().replace("ё", "е") for w in re.split(r"\s+", (manual_query or query).strip()) if w]
+        manual = [
+            r for r in conn.execute("SELECT * FROM manual").fetchall()
+            if all(w in r["name"].casefold().replace("ё", "е") for w in mwords)
+        ]
 
     products = {}
     for row in rows:
@@ -560,6 +614,39 @@ def search(query, limit=15):
     return result[:limit]
 
 
+DEFAULT_SETTINGS = {
+    "budget": 800,
+    "shopping_day": 5,
+    "shopping_time": "утро",
+    "adults": 2,
+    "kids": 0,
+    "meals": {"0": ["lunch", "dinner"], "1": ["lunch", "dinner"], "2": ["lunch", "dinner"],
+              "3": ["breakfast", "lunch", "dinner"], "4": ["breakfast", "lunch", "dinner"],
+              "5": ["breakfast", "lunch", "dinner"], "6": ["breakfast", "lunch", "dinner"]},
+    "cook_for_two_days": True,
+    "lunch_from_leftovers": True,
+    "max_cook_minutes": 40,
+    "dislikes": [],
+    "equipment": ["плита", "духовка"],
+    "use_mania_for_meat": True,
+}
+
+
+def get_settings():
+    saved = meta_get("settings", {}) or {}
+    return {**DEFAULT_SETTINGS, **saved}
+
+
+def find(query, limit=20):
+    """Search for the UI: accepts Russian or Hebrew."""
+    he, unknown = (ru_to_he(query) if _CYR.search(query) else (query, []))
+    results = search(he, limit, manual_query=query) if he else search("", limit)
+    if not he and query.strip():
+        # Nothing translated: still look in manual (Russian) prices.
+        results = search(query, limit, manual_query=query)
+    return {"query": query, "hebrew": he, "unknown": unknown, "results": results}
+
+
 def status():
     with db() as conn:
         stores = [dict(r) for r in conn.execute("SELECT * FROM stores WHERE selected=1 ORDER BY chain, store_id")]
@@ -596,6 +683,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_file(self, name, ctype):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", name)
+        with open(path, "rb") as fh:
+            body = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _body(self):
         length = int(self.headers.get("Content-Length") or 0)
         if not length:
@@ -609,8 +707,14 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
         try:
-            if url.path in ("/", "/api/status"):
+            if url.path in ("/", "/index.html"):
+                return self._send_file("index.html", "text/html; charset=utf-8")
+            if url.path == "/api/status":
                 return self._send(200, status())
+            if url.path == "/api/find":
+                return self._send(200, find(qs.get("q", ""), int(qs.get("limit", 20))))
+            if url.path == "/api/settings":
+                return self._send(200, get_settings())
             if url.path == "/api/search":
                 return self._send(200, search(qs.get("q", ""), int(qs.get("limit", 15))))
             if url.path == "/api/stores":
@@ -640,6 +744,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(202, {"started": False, "message": "уже обновляется"})
                 threading.Thread(target=refresh, daemon=True).start()
                 return self._send(202, {"started": True})
+            if url.path == "/api/settings":
+                current = get_settings()
+                for key, value in data.items():
+                    if key in DEFAULT_SETTINGS:
+                        current[key] = value
+                meta_set("settings", current)
+                return self._send(200, current)
             if url.path == "/api/manual":
                 name = (data.get("name") or "").strip()
                 price = to_float(data.get("price"))

@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Еда</title>
+<style>
+  :root {
+    --bg: #f4f4f2; --card: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+    --accent: #1d7a5a; --accent-bg: #e3f3ec; --warn: #9a5b00; --chip: #f0efea; --danger: #a33;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111; --card: #1c1c1c; --text: #ececec; --muted: #9a9a95; --line: #2d2d2d;
+      --accent: #5dcaa5; --accent-bg: #10372b; --warn: #efb45a; --chip: #262626; --danger: #f09595; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 12px 14px 0;
+    border-bottom: 1px solid var(--line); }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 8px; }
+  nav { display: flex; gap: 4px; overflow-x: auto; }
+  nav button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 15px;
+    padding: 8px 12px; border-bottom: 2px solid transparent; cursor: pointer; white-space: nowrap; }
+  nav button.on { color: var(--text); border-bottom-color: var(--text); font-weight: 600; }
+  main { padding: 14px; max-width: 640px; margin: 0 auto; }
+  section { display: none; } section.on { display: block; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  input, select { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 11px; width: 100%; }
+  button.btn { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 10px; padding: 9px 14px; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .prod { padding: 10px 0; border-top: 1px solid var(--line); }
+  .prod:first-child { border-top: 0; }
+  .pname { font-weight: 500; direction: rtl; text-align: right; }
+  .offer { display: flex; justify-content: space-between; font-size: 14px; padding: 2px 0; }
+  .offer .price { font-weight: 600; }
+  .best { color: var(--accent); }
+  .tag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 8px; background: var(--chip); margin: 2px 4px 2px 0; }
+  .tag.ok { background: var(--accent-bg); color: var(--accent); }
+  .tag button { border: 0; background: none; color: inherit; padding: 0 0 0 4px; cursor: pointer; font-size: 13px; }
+  .set { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .set:first-child { border-top: 0; }
+  .set > label { flex: 1; }
+  .set input[type=number], .set select { width: 130px; flex: none; }
+  .days { display: grid; grid-template-columns: 52px repeat(3, 1fr); gap: 6px; align-items: center; font-size: 14px; }
+  .days .h { color: var(--muted); font-size: 12px; text-align: center; }
+  .days input { width: 22px; height: 22px; justify-self: center; }
+  .switch { width: 44px; height: 26px; flex: none; }
+  .note { font-size: 13px; color: var(--warn); margin-top: 6px; }
+  .saved { color: var(--accent); font-size: 13px; min-height: 18px; }
+  .empty { text-align: center; color: var(--muted); padding: 24px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Еда</h1>
+  <nav>
+    <button data-tab="prices" class="on">Цены</button>
+    <button data-tab="mania">Мания</button>
+    <button data-tab="settings">Настройки</button>
+    <button data-tab="menu">Меню</button>
+  </nav>
+</header>
+<main>
+
+<section id="prices" class="on">
+  <div class="card">
+    <form id="sform" class="row">
+      <input id="q" placeholder="курица, творог, חזה עוף…" autocomplete="off">
+      <button class="btn primary" style="flex:none">Найти</button>
+    </form>
+    <div id="qinfo" class="muted" style="margin-top:6px"></div>
+  </div>
+  <div id="results"></div>
+  <div class="muted" id="pstatus" style="text-align:center"></div>
+</section>
+
+<section id="mania">
+  <div class="card">
+    <div class="muted" style="margin-bottom:8px">Мания не публикует цены, их вносим сами. Джарвису тоже можно сказать: «курица в Мании 29 за кило».</div>
+    <form id="mform">
+      <div class="row" style="margin-bottom:8px">
+        <input id="mname" placeholder="Говядина на борщ">
+      </div>
+      <div class="row">
+        <input id="mprice" type="number" step="0.01" min="0" placeholder="Цена ₪">
+        <select id="munit"><option>кг</option><option>шт</option><option>упак</option></select>
+        <button class="btn primary">Добавить</button>
+      </div>
+    </form>
+  </div>
+  <div class="card" id="mlist"></div>
+</section>
+
+<section id="settings">
+  <div class="card">
+    <div class="set"><label>Бюджет в неделю, ₪</label><input type="number" id="s_budget" min="0" step="10"></div>
+    <div class="set"><label>День закупки</label>
+      <select id="s_shopping_day"></select></div>
+    <div class="set"><label>Время закупки</label>
+      <select id="s_shopping_time"><option>утро</option><option>день</option><option>вечер</option></select></div>
+    <div class="set"><label>Взрослых</label><input type="number" id="s_adults" min="1" max="10"></div>
+    <div class="set"><label>Детей</label><input type="number" id="s_kids" min="0" max="10"></div>
+    <div class="set"><label>Готовка не дольше, мин</label><input type="number" id="s_max_cook_minutes" min="10" step="5"></div>
+    <div class="set"><label>Готовим сразу на 2 дня</label><input type="checkbox" class="switch" id="s_cook_for_two_days"></div>
+    <div class="set"><label>Обед — остатки вчерашнего ужина</label><input type="checkbox" class="switch" id="s_lunch_from_leftovers"></div>
+    <div class="set"><label>Мясо брать в Мании, если дешевле</label><input type="checkbox" class="switch" id="s_use_mania_for_meat"></div>
+  </div>
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:8px">Приёмы пищи по дням</div>
+    <div class="days" id="days"></div>
+  </div>
+  <div class="card">
+    <div style="font-weight:600">Не едим</div>
+    <div id="dislikes" style="margin:6px 0"></div>
+    <form class="row" data-list="dislikes"><input placeholder="печень, баклажан…"><button class="btn" style="flex:none">+</button></form>
+  </div>
+  <div class="card">
+    <div style="font-weight:600">Техника на кухне</div>
+    <div id="equipment" style="margin:6px 0"></div>
+    <form class="row" data-list="equipment"><input placeholder="мультиварка, аэрогриль…"><button class="btn" style="flex:none">+</button></form>
+  </div>
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:4px">Магазины</div>
+    <div id="stores" class="muted"></div>
+  </div>
+  <div class="saved" id="saved"></div>
+</section>
+
+<section id="menu">
+  <div class="card empty">
+    Меню на неделю появится здесь на следующем шаге: рецепты, подбор под бюджет и список покупок по магазинам.
+  </div>
+</section>
+
+</main>
+<script>
+const DAYS = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+const DAY_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
+const MEALS = [["breakfast", "Завтрак"], ["lunch", "Обед"], ["dinner", "Ужин"]];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (n) => (n == null ? "—" : Number(n).toFixed(2).replace(/\.00$/, "") + " ₪");
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
+  return res.json();
+}
+
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === b.dataset.tab));
+  if (b.dataset.tab === "mania") loadMania();
+  if (b.dataset.tab === "settings") loadSettings();
+});
+
+// ---------- prices ----------
+$("sform").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $("q").value.trim();
+  if (!q) return;
+  $("results").innerHTML = '<div class="empty">Ищу…</div>';
+  try {
+    const r = await api("api/find?limit=25&q=" + encodeURIComponent(q));
+    let info = "";
+    if (r.hebrew && r.hebrew !== q) info += "Ищу на иврите: <b dir=rtl>" + esc(r.hebrew) + "</b>. ";
+    if (r.unknown.length) info += "Не знаю перевод: " + r.unknown.map(esc).join(", ") + " — попробуй на иврите.";
+    $("qinfo").innerHTML = info;
+    if (!r.results.length) { $("results").innerHTML = '<div class="empty">Ничего не нашлось</div>'; return; }
+    $("results").innerHTML = '<div class="card">' + r.results.map(renderProduct).join("") + "</div>";
+  } catch (err) {
+    $("results").innerHTML = '<div class="empty">Ошибка: ' + esc(err.message) + "</div>";
+  }
+};
+
+function renderProduct(p) {
+  const size = [p.quantity && p.quantity !== "0" ? Number(p.quantity) || p.quantity : "", p.unit].filter(Boolean).join(" ");
+  const offers = p.offers.slice(0, 4).map((o, i) =>
+    `<div class="offer"><span>${esc(o.chain)} <span class="muted" dir="rtl">${esc(shortStore(o.store, o.chain))}</span></span>` +
+    `<span class="price ${i === 0 && p.offers.length > 1 ? "best" : ""}">${money(o.price)}</span></div>`).join("");
+  const more = p.offers.length > 4 ? `<div class="muted">и ещё ${p.offers.length - 4}</div>` : "";
+  return `<div class="prod"><div class="pname">${esc(p.name)}</div>` +
+    `<div class="muted" style="text-align:right" dir="rtl">${esc(p.manufacturer || "")} ${esc(size)}${p.manual ? " · вручную" : ""}</div>` +
+    offers + more + "</div>";
+}
+function shortStore(name, chain) {
+  return String(name || "").replace("כל בו חצי חינם", "").replace("תוצרת חקלאית", "ירקות").trim();
+}
+
+async function loadStatus() {
+  try {
+    const s = await api("api/status");
+    const when = s.last_ok ? new Date(s.last_ok).toLocaleString("ru-RU", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "ещё не было";
+    $("pstatus").textContent = `Цены обновлены: ${when} · ${s.selected_stores.length} магазинов`;
+    $("stores").innerHTML = s.selected_stores.map((st) =>
+      `<div>${esc(st.chain === "osherad" ? "Ошер Ад" : "Хаци Хинам")} — <span dir="rtl">${esc(st.name)}</span>, ${esc(st.address || "")} <span class="muted">(${st.items} товаров)</span></div>`
+    ).join("") + '<div style="margin-top:6px">Мания — цены вручную</div>' +
+      '<div class="note">Города и номера магазинов меняются в настройках приложения «Еда» в HA.</div>';
+  } catch (e) { $("pstatus").textContent = ""; }
+}
+
+// ---------- mania ----------
+async function loadMania() {
+  const items = await api("api/manual");
+  $("mlist").innerHTML = items.length ? items.map((m) =>
+    `<div class="offer" style="padding:6px 0"><span>${esc(m.name)} <span class="muted">${esc(m.store)}</span></span>` +
+    `<span><span class="price">${money(m.price)}</span><span class="muted">/${esc(m.unit)}</span> ` +
+    `<button class="btn" style="padding:2px 8px" onclick="delManual(${m.id})" aria-label="Удалить">×</button></span></div>`).join("")
+    : '<div class="empty">Пока пусто</div>';
+}
+window.delManual = async (id) => { await api("api/manual?id=" + id, {method: "DELETE"}); loadMania(); };
+$("mform").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("mname").value.trim(), price = $("mprice").value;
+  if (!name || !price) return;
+  await api("api/manual", {method: "POST", body: JSON.stringify({store: "Мания", name, price: Number(price), unit: $("munit").value})});
+  $("mname").value = ""; $("mprice").value = "";
+  loadMania();
+};
+
+// ---------- settings ----------
+let S = null, saveTimer = null;
+DAY_FULL.forEach((d, i) => $("s_shopping_day").insertAdjacentHTML("beforeend", `<option value="${i}">${d}</option>`));
+
+async function loadSettings() {
+  S = await api("api/settings");
+  for (const [k, v] of Object.entries(S)) {
+    const el = $("s_" + k);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+  }
+  let h = '<div></div>' + MEALS.map((m) => `<div class="h">${m[1]}</div>`).join("");
+  DAYS.forEach((d, i) => {
+    h += `<div>${d}</div>` + MEALS.map((m) =>
+      `<input type="checkbox" data-day="${i}" data-meal="${m[0]}" ${(S.meals[i] || []).includes(m[0]) ? "checked" : ""}>`).join("");
+  });
+  $("days").innerHTML = h;
+  renderList("dislikes"); renderList("equipment");
+  loadStatus();
+}
+function renderList(key) {
+  $(key).innerHTML = (S[key] || []).map((x, i) =>
+    `<span class="tag ${key === "equipment" ? "ok" : ""}">${esc(x)}<button onclick="rmItem('${key}',${i})" aria-label="Удалить">×</button></span>`).join("") ||
+    '<span class="muted">пусто</span>';
+}
+window.rmItem = (key, i) => { S[key].splice(i, 1); renderList(key); save(); };
+document.querySelectorAll("form[data-list]").forEach((f) => f.onsubmit = (e) => {
+  e.preventDefault();
+  const key = f.dataset.list, inp = f.querySelector("input"), val = inp.value.trim();
+  if (!val) return;
+  S[key] = [...(S[key] || []), val]; inp.value = ""; renderList(key); save();
+});
+document.querySelectorAll("[id^=s_]").forEach((el) => el.onchange = () => {
+  const k = el.id.slice(2);
+  S[k] = el.type === "checkbox" ? el.checked : (el.type === "number" || k === "shopping_day" ? Number(el.value) : el.value);
+  save();
+});
+$("days").onchange = (e) => {
+  const t = e.target; if (!t.dataset.day) return;
+  const day = t.dataset.day, set = new Set(S.meals[day] || []);
+  t.checked ? set.add(t.dataset.meal) : set.delete(t.dataset.meal);
+  S.meals[day] = MEALS.map((m) => m[0]).filter((m) => set.has(m));
+  save();
+};
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try { S = await api("api/settings", {method: "POST", body: JSON.stringify(S)}); $("saved").textContent = "Сохранено"; }
+    catch (e) { $("saved").textContent = "Не сохранилось: " + e.message; }
+    setTimeout(() => $("saved").textContent = "", 2000);
+  }, 400);
+}
+
+loadStatus();
+</script>
+</body>
+</html>
