@@ -62,8 +62,19 @@ AVG_KG = {"картошка": 0.2, "лук": 0.15, "морковь": 0.15, "св
           "перец": 0.2, "кабачок": 0.3, "капуста": 1.5, "фрукты": 0.2, "лимон": 0.12, "чеснок": 0.05}
 
 
+# what one piece weighs counting the brine/liquid in the jar (net weight on the label)
+PIECE_KG = {"солёные огурцы": 0.1, "оливки": 0.008, "маслины": 0.008}
+JAR_KG = 0.8
+NOT_WRITTEN_OFF = {"соль", "вода", "специи"}
+
+
 def to_unit(amount, unit, target, group=None):
     """Convert a recipe amount to the pantry unit; None when not comparable."""
+    if target == "кг" and group in PIECE_KG and (unit or "").strip().lower() == "шт":
+        try:
+            return float(amount) * PIECE_KG[group]
+        except (TypeError, ValueError):
+            return None
     if target == "кг" and group in AVG_KG and (unit or "").strip().lower() in ("шт", "кочан", "головка", "зубчика"):
         try:
             per = AVG_KG[group] if (unit or "").strip().lower() != "зубчика" else 0.005
@@ -235,7 +246,10 @@ class Pantry:
             r["amount_text"] = fmt_amount(r.get("amount"), r.get("unit")) + (f" × {r['size']}" if r.get("size") else "")
             r["step"] = STEP.get(r.get("unit"), 1)
             # needs a look: amount unknown, or guessed from a typical pack
-            r["check"] = r.get("amount") is None
+            r["check"] = r.get("amount") is None or r.get("estimated") == 2
+            per = PIECE_KG.get(next(iter(parse_have(r["name"])[0]), None))
+            if per and r.get("unit") == "кг" and r.get("amount"):
+                r["amount_text"] += f" (≈{max(1, round(r['amount'] / per))} шт)"
         return rows
 
     def expire(self):
@@ -247,30 +261,49 @@ class Pantry:
         return ", ".join(i["name"] for i in self.items() if i.get("amount") is None or i["amount"] > 0)
 
     def cooked(self, recipe, portions_factor=1.0):
-        """Write off what the recipe used: subtract its amounts where units match;
-        a product without a known amount is removed as before."""
+        """Write off what the recipe used from every stocked product with a known amount
+        (flour, sugar and oil too). A product with an unknown amount stays and is flagged for a check."""
         log = []
         items = self.items()
         for ing in recipe.get("ingredients") or []:
-            if not ing.get("main") and ing.get("group") not in ("яйца", "сыр", "сметана", "сливки", "молоко"):
+            name = ing.get("name") or ""
+            if ing.get("group") in NOT_WRITTEN_OFF or re.search(r"\bсоль\b|перец молот|специ|приправ|\bвода\b|лавров", name.lower()):
                 continue
+            ing_he = vocab.lookup(name)
+            ing_groups, _ = parse_have(name)
+            if ing.get("group"):
+                ing_groups.add(ing["group"])
             for it in items:
                 groups, _ = parse_have(it["name"])
-                if ing.get("group") not in groups or it["category"] == "Крупы и бакалея" and it.get("amount") is None:
+                same = (ing_groups & groups) or (ing_he and vocab.lookup(it["name"]) == ing_he) \
+                    or (vocab.canonical(it["name"]) or it["name"]).lower() == (vocab.canonical(name) or name).lower()
+                if not same:
                     continue
                 if it.get("amount") is None:
-                    self.remove(it["id"])
-                    log.append(it["name"])
+                    self.flag_check(it["id"])
+                    log.append(f"{it['name']} — укажи, сколько осталось")
                 else:
                     used = to_unit(ing.get("qty"), ing.get("unit"), it.get("unit"), ing.get("group"))
+                    if used is None and it.get("unit") == "шт" and ing.get("group") in PIECE_KG:
+                        # a jar counted in pieces of jars: 3 pickles out of a jar of ~8
+                        try:
+                            used = float(ing.get("qty")) * PIECE_KG[ing["group"]] / JAR_KG
+                        except (TypeError, ValueError):
+                            used = None
                     if used is None:
-                        continue
+                        self.flag_check(it["id"])
+                        log.append(f"{it['name']} — укажи, сколько осталось")
+                        break
                     left = round(it["amount"] - used * portions_factor, 3)
                     self.set_amount(it["id"], left)
                     log.append(f"{it['name']} −{fmt_amount(used * portions_factor, it['unit'])}" + ("" if left > 0 else " (закончилось)"))
                     it["amount"] = left
                 break
         return log
+
+    def flag_check(self, item_id):
+        with self.lock, self.db() as conn:
+            conn.execute("UPDATE pantry SET estimated=2 WHERE id=?", (item_id,))
 
     # ---------------- receipts ----------------
     def save_receipt(self, store, bought_at, total, items):
