@@ -144,11 +144,11 @@
   body { font: 17px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Roboto, sans-serif; letter-spacing: -.01em; -webkit-tap-highlight-color: transparent; }
   svg.i { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; vertical-align: -.12em; }
   header { background: var(--topbar); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
-    border-bottom: 0; padding: calc(env(safe-area-inset-top) + 6px) 16px 4px; }
-  header .acts { display: flex; justify-content: flex-end; min-height: 34px; align-items: center; }
+    border-bottom: 0; padding: 10px 16px 6px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  header .acts { display: flex; gap: 8px; align-items: center; order: 2; }
   .round { width: 34px; height: 34px; border-radius: 17px; border: 0; background: var(--chip); color: var(--accent); display: inline-flex;
     align-items: center; justify-content: center; font-size: 18px; cursor: pointer; padding: 0; }
-  h1 { font-size: 34px; line-height: 41px; font-weight: 700; letter-spacing: .01em; margin: 0 0 4px; }
+  h1 { font-size: 34px; line-height: 41px; font-weight: 700; letter-spacing: .01em; margin: 0; }
   nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: flex; gap: 0; overflow: visible; background: var(--bar);
     border-top: .5px solid var(--line); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
     padding-bottom: env(safe-area-inset-bottom); }
