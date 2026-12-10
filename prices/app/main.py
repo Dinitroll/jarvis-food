@@ -23,6 +23,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from ha import HAClient
+from recipes import RecipeBook
+
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "prices.db")
 OPTIONS_PATH = os.path.join(DATA_DIR, "options.json")
@@ -664,6 +667,145 @@ def status():
     }
 
 
+def manual_set(name, price, unit="кг", store="Мания"):
+    name, store, unit = name.strip(), (store or "Мания").strip(), (unit or "кг").strip()
+    price = to_float(price)
+    if not name or price is None:
+        raise ValueError("нужны name и price")
+    with _db_lock, db() as conn:
+        existing = conn.execute("SELECT id FROM manual WHERE store=? AND name=?", (store, name)).fetchone()
+        if existing:
+            conn.execute("UPDATE manual SET price=?, unit=?, updated=? WHERE id=?",
+                         (price, unit, now_iso(), existing["id"]))
+        else:
+            conn.execute("INSERT INTO manual(store, name, price, unit, updated) VALUES (?,?,?,?,?)",
+                         (store, name, price, unit, now_iso()))
+    return {"ok": True, "store": store, "name": name, "price": price, "unit": unit}
+
+
+# --------------------------------------------------------------------------
+# Recipes, shopping list (Home Assistant todo) and Jarvis requests
+# --------------------------------------------------------------------------
+
+BOOK = None
+HA = None
+SHOP_ENTITY = os.environ.get("SHOP_ENTITY", "todo.shopping_list")
+PANTRY = {"соль", "масло", "специи", "сахар", "сода"}
+
+
+def best_offer(hebrew):
+    if not hebrew:
+        return None
+    found = search(hebrew, 1)
+    if not found:
+        return None
+    offer = found[0]["offers"][0]
+    return {"product": found[0]["name"], "chain": offer["chain"], "price": offer["price"]}
+
+
+def recipe_full(recipe, with_prices=True):
+    out = dict(recipe)
+    out["ingredients"] = []
+    for ing in recipe["ingredients"]:
+        item = dict(ing)
+        if with_prices and ing.get("group") not in PANTRY:
+            item["offer"] = best_offer(ing.get("he"))
+        out["ingredients"].append(item)
+    out["photo"] = BOOK.photo_info(recipe["id"])
+    return out
+
+
+def shopping_items():
+    resp = HA.call_service("todo", "get_items", {}, {"entity_id": SHOP_ENTITY}, return_response=True)
+    return (resp or {}).get(SHOP_ENTITY, {}).get("items", [])
+
+
+def shopping_add(text, description=None):
+    data = {"item": text}
+    if description:
+        data["description"] = description
+    HA.call_service("todo", "add_item", data, {"entity_id": SHOP_ENTITY})
+
+
+def shopping_recipe(recipe):
+    open_items = {i["summary"].split(" — ")[0].lower() for i in shopping_items() if i.get("status") == "needs_action"}
+    added = []
+    for ing in recipe["ingredients"]:
+        if ing.get("group") in PANTRY:
+            continue
+        name = ing["name"].split(" (")[0]
+        if name.lower() in open_items:
+            continue
+        qty = f"{ing['qty']} {ing['unit']}".strip() if ing.get("qty") else ""
+        offer = best_offer(ing.get("he"))
+        desc = f"для: {recipe['name']}"
+        if offer:
+            desc = f"{offer['chain']}, от {offer['price']:g} ₪ · " + desc
+        shopping_add(f"{name} — {qty}" if qty else name, desc)
+        added.append(name)
+    return added
+
+
+def jarvis_action(action, data):
+    settings = get_settings()
+    if action == "price":
+        res = find(data.get("query", ""), 5)
+        return {"hebrew": res["hebrew"], "unknown": res["unknown"], "results": [
+            {"name": p["name"], "size": f"{p.get('quantity') or ''} {p.get('unit') or ''}".strip(),
+             "offers": [f"{o['chain']} {o['price']:g} ₪" for o in p["offers"][:3]]}
+            for p in res["results"]]}
+    if action == "mania_price":
+        return manual_set(data.get("name", ""), data.get("price"), data.get("unit") or "кг", data.get("store") or "Мания")
+    if action == "cook":
+        res = BOOK.suggest(data.get("have", ""), settings.get("dislikes", []), 5)
+        return res
+    if action in ("recipe", "recipe_to_list"):
+        recipe = BOOK.find_by_name(data.get("name", ""))
+        if not recipe:
+            return {"error": "рецепт не найден", "available": [r["name"] for r in BOOK.all()]}
+        if action == "recipe_to_list":
+            return {"recipe": recipe["name"], "added": shopping_recipe(recipe)}
+        return {"name": recipe["name"], "minutes": recipe["minutes"], "servings": recipe["servings"],
+                "ingredients": [f"{i['name']} {i['qty']} {i['unit']}".strip() for i in recipe["ingredients"]],
+                "steps": [s["text"] + (f" (таймер {s['timer']} мин)" if s.get("timer") else "") for s in recipe["steps"]]}
+    if action == "recipes_list":
+        return [r["name"] for r in BOOK.all()]
+    if action == "add_recipe":
+        recipe = data.get("recipe")
+        if isinstance(recipe, str):
+            recipe = json.loads(recipe)
+        return BOOK.summary(BOOK.save_user(recipe))
+    if action == "settings_get":
+        return settings
+    if action == "settings_set":
+        changes = data.get("changes") or {}
+        if isinstance(changes, str):
+            changes = json.loads(changes)
+        for key, value in changes.items():
+            if key in DEFAULT_SETTINGS:
+                settings[key] = value
+        meta_set("settings", settings)
+        return settings
+    if action == "status":
+        st = status()
+        return {"last_ok": st["last_ok"], "items": st["items_total"],
+                "stores": [f"{s['chain']} {s['name']}" for s in st["selected_stores"]]}
+    return {"error": f"неизвестное действие {action}"}
+
+
+def on_jarvis_event(data):
+    request_id = data.get("request_id")
+    try:
+        result = jarvis_action(data.get("action"), data)
+    except Exception as exc:  # pylint: disable=broad-except
+        log.exception("jarvis action failed")
+        result = {"error": f"{type(exc).__name__}: {exc}"}
+    try:
+        HA.fire_event("jarvis_food_response", {"request_id": request_id, "result": result})
+    except Exception:  # pylint: disable=broad-except
+        log.exception("could not answer Jarvis")
+
+
 # --------------------------------------------------------------------------
 # HTTP API
 # --------------------------------------------------------------------------
@@ -684,7 +826,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_file(self, name, ctype):
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", name)
+        return self._send_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", name), ctype)
+
+    def _send_path(self, path, ctype):
         with open(path, "rb") as fh:
             body = fh.read()
         self.send_response(200)
@@ -693,6 +837,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)
+
+    def _raw(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 15_000_000:
+            raise ValueError("слишком большой файл")
+        return self.rfile.read(length) if length else b""
 
     def _body(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -715,6 +865,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, find(qs.get("q", ""), int(qs.get("limit", 20))))
             if url.path == "/api/settings":
                 return self._send(200, get_settings())
+            if url.path == "/api/recipes":
+                return self._send(200, [BOOK.summary(r) for r in BOOK.all()])
+            if url.path == "/api/recipe":
+                recipe = BOOK.get(qs.get("id", ""))
+                if not recipe:
+                    return self._send(404, {"error": "рецепт не найден"})
+                return self._send(200, recipe_full(recipe))
+            if url.path == "/api/cook":
+                return self._send(200, BOOK.suggest(qs.get("have", ""), get_settings().get("dislikes", []), 8))
+            if url.path == "/api/photo":
+                path = BOOK.ensure_photo(qs.get("id", ""))
+                if not path:
+                    return self._send(404, {"error": "нет фото"})
+                return self._send_path(path, "image/jpeg")
+            if url.path == "/api/shopping":
+                return self._send(200, shopping_items())
             if url.path == "/api/search":
                 return self._send(200, search(qs.get("q", ""), int(qs.get("limit", 15))))
             if url.path == "/api/stores":
@@ -737,7 +903,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         url = urllib.parse.urlparse(self.path)
-        data = self._body()
+        qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        data = {} if self.headers.get("Content-Type", "").startswith("image/") else self._body()
         try:
             if url.path == "/api/refresh":
                 if _state["running"]:
@@ -752,27 +919,38 @@ class Handler(BaseHTTPRequestHandler):
                 meta_set("settings", current)
                 return self._send(200, current)
             if url.path == "/api/manual":
-                name = (data.get("name") or "").strip()
-                price = to_float(data.get("price"))
-                store = (data.get("store") or "Мания").strip()
-                if not name or price is None:
-                    return self._send(400, {"error": "нужны name и price"})
-                unit = (data.get("unit") or "кг").strip()
-                with _db_lock, db() as conn:
-                    existing = conn.execute(
-                        "SELECT id FROM manual WHERE store=? AND name=?", (store, name)
-                    ).fetchone()
-                    if existing:
-                        conn.execute(
-                            "UPDATE manual SET price=?, unit=?, updated=? WHERE id=?",
-                            (price, unit, now_iso(), existing["id"]),
-                        )
-                    else:
-                        conn.execute(
-                            "INSERT INTO manual(store, name, price, unit, updated) VALUES (?,?,?,?,?)",
-                            (store, name, price, unit, now_iso()),
-                        )
-                return self._send(200, {"ok": True, "store": store, "name": name, "price": price, "unit": unit})
+                try:
+                    return self._send(200, manual_set(data.get("name") or "", data.get("price"),
+                                                      data.get("unit") or "кг", data.get("store") or "Мания"))
+                except ValueError as exc:
+                    return self._send(400, {"error": str(exc)})
+            if url.path == "/api/photo":
+                rid = qs.get("id", "")
+                ctype = self.headers.get("Content-Type", "")
+                if ctype.startswith("image/"):
+                    BOOK.save_upload(rid, self._raw())
+                else:
+                    BOOK.next_photo(rid)
+                return self._send(200, {"ok": True, "photo": BOOK.photo_info(rid)})
+            if url.path == "/api/shopping":
+                if data.get("add"):
+                    shopping_add(data["add"], data.get("description"))
+                if data.get("uid"):
+                    HA.call_service("todo", "update_item", {"item": data["uid"], "status": data.get("status", "completed")},
+                                    {"entity_id": SHOP_ENTITY})
+                if data.get("clear_completed"):
+                    HA.call_service("todo", "remove_completed_items", {}, {"entity_id": SHOP_ENTITY})
+                return self._send(200, shopping_items())
+            if url.path == "/api/shopping/recipe":
+                recipe = BOOK.get(data.get("id", ""))
+                if not recipe:
+                    return self._send(404, {"error": "рецепт не найден"})
+                return self._send(200, {"added": shopping_recipe(recipe)})
+            if url.path == "/api/recipes":
+                try:
+                    return self._send(200, BOOK.summary(BOOK.save_user(data)))
+                except ValueError as exc:
+                    return self._send(400, {"error": str(exc)})
             return self._send(404, {"error": "not found"})
         except Exception as exc:  # pylint: disable=broad-except
             log.exception("POST %s", self.path)
@@ -781,6 +959,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):  # noqa: N802
         url = urllib.parse.urlparse(self.path)
         qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if url.path == "/api/recipes" and qs.get("id"):
+            BOOK.delete_user(qs["id"])
+            return self._send(200, {"ok": True})
         if url.path == "/api/manual" and qs.get("id"):
             with _db_lock, db() as conn:
                 conn.execute("DELETE FROM manual WHERE id=?", (qs["id"],))
@@ -789,7 +970,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global BOOK, HA  # pylint: disable=global-statement
     init_db()
+    BOOK = RecipeBook(DATA_DIR, db, meta_get, meta_set)
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if token:
+        HA = HAClient(token, on_event=on_jarvis_event, event_type="jarvis_food_request")
+        threading.Thread(target=HA.run_forever, daemon=True).start()
+    else:
+        log.warning("No SUPERVISOR_TOKEN: shopping list and Jarvis are off")
     threading.Thread(target=scheduler, daemon=True).start()
     log.info("Prices API on port %d", PORT)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

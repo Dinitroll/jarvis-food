@@ -54,21 +54,75 @@
   .note { font-size: 13px; color: var(--warn); margin-top: 6px; }
   .saved { color: var(--accent); font-size: 13px; min-height: 18px; }
   .empty { text-align: center; color: var(--muted); padding: 24px 8px; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--accent); color: #fff;
+    padding: 10px 18px; border-radius: 12px; font-size: 15px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 9; }
+  .toast.show { opacity: 1; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .rcard { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; cursor: pointer; }
+  .rcard img, .rphoto { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; background: var(--chip); }
+  .rcard .t { padding: 8px 10px; font-size: 14px; font-weight: 500; }
+  .rcard .m { padding: 0 10px 8px; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 10px; }
+  .chips button { border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 13px;
+    padding: 5px 12px; border-radius: 16px; cursor: pointer; white-space: nowrap; }
+  .chips button.on { background: var(--text); color: var(--bg); }
+  .ing { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  .ing:first-child { border-top: 0; }
+  .step { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .step:first-child { border-top: 0; }
+  .step .n { flex: none; width: 24px; height: 24px; border-radius: 12px; background: var(--chip); text-align: center; font-size: 13px; line-height: 24px; }
+  .timer { font-size: 13px; color: var(--accent); border: 1px solid var(--accent); background: none; border-radius: 8px; padding: 2px 8px; cursor: pointer; margin-top: 4px; }
+  .sitem { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); }
+  .sitem:first-child { border-top: 0; }
+  .sitem input { width: 22px; height: 22px; flex: none; margin-top: 2px; }
+  .sitem.done .st { text-decoration: line-through; color: var(--muted); }
+  .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
 </style>
 </head>
 <body>
 <header>
   <h1>Еда</h1>
   <nav>
-    <button data-tab="prices" class="on">Цены</button>
+    <button data-tab="menu">Меню</button>
+    <button data-tab="recipes" class="on">Рецепты</button>
+    <button data-tab="shopping">Покупки</button>
+    <button data-tab="prices">Цены</button>
     <button data-tab="mania">Мания</button>
     <button data-tab="settings">Настройки</button>
-    <button data-tab="menu">Меню</button>
   </nav>
 </header>
 <main>
 
-<section id="prices" class="on">
+<section id="recipes" class="on">
+  <div id="rlist">
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:6px">У меня есть…</div>
+      <form id="hform" class="row">
+        <input id="have" placeholder="курица, рис, морковь" autocomplete="off">
+        <button class="btn primary" style="flex:none">Что приготовить</button>
+      </form>
+      <div id="haveinfo" class="muted" style="margin-top:6px"></div>
+    </div>
+    <div id="suggest"></div>
+    <div class="chips" id="rfilter"></div>
+    <div class="grid" id="rgrid"></div>
+  </div>
+  <div id="rdetail" style="display:none"></div>
+</section>
+
+<section id="shopping">
+  <div class="card">
+    <form id="shform" class="row">
+      <input id="shadd" placeholder="Добавить: молоко, хлеб…" autocomplete="off">
+      <button class="btn primary" style="flex:none">+</button>
+    </form>
+  </div>
+  <div class="card" id="shlist"><div class="empty">Загружаю…</div></div>
+  <div class="row"><button class="btn" id="shclear">Убрать купленное</button></div>
+  <div class="muted" style="margin-top:8px">Это тот же «Список покупок», что в Home Assistant: Джарвис и приложение HA видят его же.</div>
+</section>
+
+<section id="prices">
   <div class="card">
     <form id="sform" class="row">
       <input id="q" placeholder="курица, творог, חזה עוף…" autocomplete="off">
@@ -129,7 +183,7 @@
     <div style="font-weight:600;margin-bottom:4px">Магазины</div>
     <div id="stores" class="muted"></div>
   </div>
-  <div class="saved" id="saved"></div>
+  <div class="muted" style="text-align:center">Изменения сохраняются сами — после каждого изменения внизу мелькнёт «Сохранено».</div>
 </section>
 
 <section id="menu">
@@ -139,6 +193,7 @@
 </section>
 
 </main>
+<div class="toast" id="toast"></div>
 <script>
 const DAYS = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 const DAY_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
@@ -158,6 +213,8 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === b.dataset.tab));
   if (b.dataset.tab === "mania") loadMania();
   if (b.dataset.tab === "settings") loadSettings();
+  if (b.dataset.tab === "shopping") loadShopping();
+  if (b.dataset.tab === "recipes") showList();
 });
 
 // ---------- prices ----------
@@ -271,12 +328,122 @@ $("days").onchange = (e) => {
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    try { S = await api("api/settings", {method: "POST", body: JSON.stringify(S)}); $("saved").textContent = "Сохранено"; }
-    catch (e) { $("saved").textContent = "Не сохранилось: " + e.message; }
-    setTimeout(() => $("saved").textContent = "", 2000);
+    try { S = await api("api/settings", {method: "POST", body: JSON.stringify(S)}); toast("Сохранено ✓"); }
+    catch (e) { toast("Не сохранилось: " + e.message); }
   }, 400);
 }
 
+
+// ---------- toast ----------
+let toastTimer;
+function toast(text) {
+  const t = $("toast"); t.textContent = text; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 1800);
+}
+
+// ---------- recipes ----------
+let RECIPES = [], RFILTER = "все";
+const TAGS = ["все", "суп", "второе", "завтрак", "салат", "мои"];
+const photoUrl = (id, v) => "api/photo?id=" + encodeURIComponent(id) + (v ? "&v=" + v : "");
+async function loadRecipes() {
+  RECIPES = await api("api/recipes");
+  $("rfilter").innerHTML = TAGS.map((t) => `<button data-t="${t}" class="${t === RFILTER ? "on" : ""}">${t}</button>`).join("");
+  renderGrid();
+}
+$("rfilter").onclick = (e) => { if (e.target.dataset.t) { RFILTER = e.target.dataset.t; loadRecipes(); } };
+function renderGrid() {
+  const list = RECIPES.filter((r) => RFILTER === "все" || (RFILTER === "мои" ? r.user : (r.tags || []).includes(RFILTER)));
+  $("rgrid").innerHTML = list.map(rcard).join("") || '<div class="empty">Пусто</div>';
+}
+function rcard(r, extra = "") {
+  return `<div class="rcard" onclick="openRecipe('${esc(r.id)}')"><img loading="lazy" src="${photoUrl(r.id)}" alt="" onerror="this.style.visibility='hidden'">` +
+    `<div class="t">${esc(r.name)}</div><div class="m muted">${r.minutes} мин · ${r.days > 1 ? "на " + r.days + " дня" : r.servings + " порц."}${extra}</div></div>`;
+}
+$("hform").onsubmit = async (e) => {
+  e.preventDefault();
+  const have = $("have").value.trim();
+  if (!have) { $("suggest").innerHTML = ""; $("haveinfo").textContent = ""; return; }
+  const r = await api("api/cook?have=" + encodeURIComponent(have));
+  $("haveinfo").innerHTML = (r.have.length ? "Понял: " + r.have.map(esc).join(", ") + ". " : "") +
+    (r.unknown.length ? "Не понял: " + r.unknown.map(esc).join(", ") : "");
+  $("suggest").innerHTML = r.recipes.length
+    ? '<div class="grid" style="margin-bottom:14px">' + r.recipes.map((x) => rcard(x,
+        x.missing.length ? `<br><span style="color:var(--warn)">докупить: ${x.missing.map(esc).join(", ")}</span>` : '<br><span class="best">всё есть</span>')).join("") + "</div>"
+    : '<div class="empty">Из этого ничего не нашлось. Добавь ещё продуктов.</div>';
+};
+function showList() { $("rdetail").style.display = "none"; $("rlist").style.display = ""; }
+window.openRecipe = async (id) => {
+  $("rlist").style.display = "none"; $("rdetail").style.display = "";
+  $("rdetail").innerHTML = '<div class="empty">Открываю…</div>';
+  window.scrollTo(0, 0);
+  const r = await api("api/recipe?id=" + encodeURIComponent(id));
+  const ph = r.photo || {};
+  const credit = ph.source === "wikimedia" ? `Фото: ${esc(ph.author || "автор")} · ${esc(ph.license || "")} · <a href="${esc(ph.page)}" target="_blank">Wikimedia</a>` : (ph.source === "upload" ? "Своё фото" : "");
+  $("rdetail").innerHTML = `<button class="back" onclick="showList()">← Все рецепты</button>
+    <div class="card" style="padding:0;overflow:hidden"><img class="rphoto" id="rph" src="${photoUrl(r.id, Date.now())}" alt="" onerror="this.style.visibility='hidden'">
+      <div style="padding:12px 14px">
+        <div style="font-size:19px;font-weight:600">${esc(r.name)}</div>
+        <div class="muted">${r.minutes} мин · ${r.servings} порций${r.days > 1 ? " · хватит на " + r.days + " дня" : ""} · ${esc((r.equipment || []).join(", "))}</div>
+        <div class="muted" style="font-size:12px;margin-top:4px">${credit}</div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn" onclick="nextPhoto('${esc(r.id)}')">Другое фото</button>
+          <label class="btn" style="text-align:center">Своё фото<input type="file" accept="image/*" style="display:none" onchange="uploadPhoto('${esc(r.id)}', this)"></label>
+        </div>
+      </div></div>
+    <div class="card"><div style="font-weight:600;margin-bottom:4px">Ингредиенты</div>
+      ${r.ingredients.map((i) => `<div class="ing"><span>${esc(i.name)}${i.main ? "" : ' <span class="muted">·</span>'}</span><span class="muted" style="text-align:right">${i.qty ? esc(i.qty + " " + i.unit) : esc(i.unit)}${i.offer ? `<br><span class="best">${esc(i.offer.chain)} от ${money(i.offer.price)}</span>` : ""}</span></div>`).join("")}
+      <button class="btn primary" style="width:100%;margin-top:10px" onclick="toList('${esc(r.id)}')">В список покупок</button>
+      <div class="muted" style="margin-top:6px">Соль, масло и специи в список не попадают. Цены «от» — самый дешёвый похожий товар, ориентир.</div>
+    </div>
+    <div class="card"><div style="font-weight:600;margin-bottom:4px">Как готовить</div>
+      ${r.steps.map((st, n) => `<div class="step"><div class="n">${n + 1}</div><div>${esc(st.text)}${st.timer ? `<br><button class="timer" onclick="startTimer(this, ${st.timer})">⏱ ${st.timer} мин</button>` : ""}</div></div>`).join("")}
+    </div>`;
+};
+window.nextPhoto = async (id) => {
+  toast("Ищу другое фото…");
+  try { await api("api/photo?id=" + encodeURIComponent(id), {method: "POST", body: "{}"}); $("rph").src = photoUrl(id, Date.now()); $("rph").style.visibility = ""; }
+  catch (e) { toast("Не получилось: " + e.message); }
+};
+window.uploadPhoto = async (id, input) => {
+  const f = input.files[0]; if (!f) return;
+  toast("Загружаю…");
+  const res = await fetch("api/photo?id=" + encodeURIComponent(id), {method: "POST", headers: {"Content-Type": f.type || "image/jpeg"}, body: f});
+  if (res.ok) { $("rph").src = photoUrl(id, Date.now()); $("rph").style.visibility = ""; toast("Фото сохранено ✓"); } else toast("Не загрузилось");
+};
+window.toList = async (id) => {
+  try { const r = await api("api/shopping/recipe", {method: "POST", body: JSON.stringify({id})});
+    toast(r.added.length ? "В списке: " + r.added.length + " продуктов ✓" : "Всё уже было в списке"); }
+  catch (e) { toast("Ошибка: " + e.message); }
+};
+window.startTimer = (btn, min) => {
+  if (btn._t) { clearInterval(btn._t); btn._t = null; btn.textContent = "⏱ " + min + " мин"; return; }
+  let left = min * 60;
+  const tick = () => { btn.textContent = "⏹ " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+    if (left-- <= 0) { clearInterval(btn._t); btn._t = null; btn.textContent = "Готово!"; try { navigator.vibrate && navigator.vibrate([300, 200, 300]); } catch (e) {} toast("Таймер: " + min + " мин прошло"); } };
+  tick(); btn._t = setInterval(tick, 1000);
+};
+
+// ---------- shopping ----------
+async function loadShopping(data) {
+  try {
+    const items = data || await api("api/shopping");
+    const open = items.filter((i) => i.status !== "completed"), done = items.filter((i) => i.status === "completed");
+    $("shlist").innerHTML = [...open, ...done].map((i) => `<div class="sitem ${i.status === "completed" ? "done" : ""}">
+      <input type="checkbox" ${i.status === "completed" ? "checked" : ""} onchange="toggleItem('${esc(i.uid)}', this.checked)">
+      <div><div class="st">${esc(i.summary)}</div>${i.description ? `<div class="muted">${esc(i.description)}</div>` : ""}</div></div>`).join("")
+      || '<div class="empty">Список пуст</div>';
+  } catch (e) { $("shlist").innerHTML = '<div class="empty">Нет связи с Home Assistant: ' + esc(e.message) + "</div>"; }
+}
+window.toggleItem = async (uid, done) => loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({uid, status: done ? "completed" : "needs_action"})}));
+$("shform").onsubmit = async (e) => {
+  e.preventDefault();
+  const v = $("shadd").value.trim(); if (!v) return;
+  $("shadd").value = "";
+  loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({add: v})}));
+};
+$("shclear").onclick = async () => loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({clear_completed: true})}));
+
+loadRecipes();
 loadStatus();
 </script>
 </body>

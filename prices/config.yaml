@@ -1,5 +1,5 @@
 name: "Еда"
-version: "0.2.0"
+version: "0.3.0"
 slug: prices
 description: "Цены Ошер Ад и Хаци Хинам по закону о прозрачности цен + ручные цены (Мания)"
 arch:
@@ -9,6 +9,7 @@ init: false
 startup: application
 boot: auto
 ingress: true
+homeassistant_api: true
 ingress_port: 8099
 panel_icon: mdi:food-variant
 panel_title: "Еда"
