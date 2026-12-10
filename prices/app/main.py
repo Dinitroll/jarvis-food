@@ -717,6 +717,19 @@ def find(query, limit=20):
         found = search(he, 400, manual_query=query) if he else []
     exact = [p for p in found if p["match"] >= 2]
     related = [p for p in found if p["match"] < 2]
+    # Related goods: everything with the main word (e.g. all beef), not only those that also have "3".
+    qtok = tokens(he)
+    main = [t for t in qtok if not t.isdigit() and t != "מס"]
+    if he and len(qtok) > 1 and main:
+        seen = {p["code"] for p in exact} | {p["code"] for p in related}
+        for prod in search(main[0], 400):
+            if prod["code"] in seen or prod.get("manual"):
+                continue
+            rel = relevance(qtok, prod["name"])
+            if rel >= 1 and not demoted(qtok, prod["name"]):
+                prod["match"] = 1
+                related.append(prod)
+        related.sort(key=lambda p: (not p.get("weighted"), p["best_price"]))
     main_word = next((w for w in query.split() if _CYR.search(w)), None) or (he.split()[0] if he else query)
     return {"query": query, "hebrew": he, "unknown": unknown, "results": exact[:limit],
             "related": related[:40], "related_total": len(related), "main_word": main_word}
