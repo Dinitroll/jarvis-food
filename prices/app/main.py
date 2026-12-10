@@ -18,6 +18,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -855,13 +856,16 @@ def speech_to_text(wav, language="ru"):
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=25) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
             if result.get("result") == "success" and result.get("text"):
                 return {"text": result["text"].strip(), "engine": entity}
-            last_error = f"{entity}: {result.get('result')}"
+            last_error = f"{entity}: {result}"
+        except urllib.error.HTTPError as exc:
+            last_error = f"{entity}: HTTP {exc.code} {exc.read()[:200]!r}"
         except Exception as exc:  # pylint: disable=broad-except
-            last_error = f"{entity}: {exc}"
+            last_error = f"{entity}: {type(exc).__name__} {exc}"
+        log.warning("STT %s", last_error)
     raise RuntimeError("не удалось распознать речь (" + str(last_error) + ")")
 
 
@@ -1005,6 +1009,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_path(path, "image/jpeg")
             if url.path == "/api/shopping":
                 return self._send(200, shopping_items())
+            if url.path == "/api/stt_selftest":
+                import struct  # pylint: disable=import-outside-toplevel
+                pcm = b"".join(struct.pack("<h", 0) for _ in range(16000))
+                wav = (b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16)
+                       + b"data" + struct.pack("<I", len(pcm)) + pcm)
+                started = time.time()
+                try:
+                    out = speech_to_text(wav)
+                except Exception as exc:  # pylint: disable=broad-except
+                    out = {"error": str(exc)}
+                out["seconds"] = round(time.time() - started, 1)
+                return self._send(200, out)
             if url.path == "/api/shopping/history":
                 return self._send(200, shopping_history())
             if url.path == "/api/search":
