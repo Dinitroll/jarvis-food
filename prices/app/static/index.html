@@ -131,26 +131,118 @@
   .ingrow input, .ingrow select { padding: 7px 8px; }
   textarea { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; width: 100%; min-height: 120px; }
   .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
+
+  /* ===== iOS theme ===== */
+  :root { --bg: #f2f2f7; --card: #fff; --text: #000; --muted: rgba(60,60,67,.6); --line: rgba(60,60,67,.18);
+    --accent: #248a3d; --accent-bg: rgba(52,199,89,.14); --warn: #c93400; --chip: rgba(118,118,128,.12); --danger: #ff3b30;
+    --ter: rgba(60,60,67,.3); --blue: #007aff; --bar: rgba(249,249,249,.88); --topbar: rgba(242,242,247,.88); --seg: #fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #000; --card: #1c1c1e; --text: #fff; --muted: rgba(235,235,245,.6); --line: rgba(84,84,88,.6);
+      --accent: #30d158; --accent-bg: rgba(48,209,88,.16); --warn: #ff9f0a; --chip: rgba(118,118,128,.24); --danger: #ff453a;
+      --ter: rgba(235,235,245,.3); --blue: #0a84ff; --bar: rgba(22,22,24,.88); --topbar: rgba(0,0,0,.88); --seg: #636366; }
+  }
+  body { font: 17px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Roboto, sans-serif; letter-spacing: -.01em; -webkit-tap-highlight-color: transparent; }
+  svg.i { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; vertical-align: -.12em; }
+  header { background: var(--topbar); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 0; padding: calc(env(safe-area-inset-top) + 6px) 16px 4px; }
+  header .acts { display: flex; justify-content: flex-end; min-height: 34px; align-items: center; }
+  .round { width: 34px; height: 34px; border-radius: 17px; border: 0; background: var(--chip); color: var(--accent); display: inline-flex;
+    align-items: center; justify-content: center; font-size: 18px; cursor: pointer; padding: 0; }
+  h1 { font-size: 34px; line-height: 41px; font-weight: 700; letter-spacing: .01em; margin: 0 0 4px; }
+  nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: flex; gap: 0; overflow: visible; background: var(--bar);
+    border-top: .5px solid var(--line); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+    padding-bottom: env(safe-area-inset-bottom); }
+  nav button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 7px 0 5px; font-size: 10px; font-weight: 500;
+    color: #8e8e93; border: 0; border-bottom: 0; position: relative; }
+  nav button svg { font-size: 25px; }
+  nav button.on { color: var(--accent); border-bottom: 0; font-weight: 500; }
+  nav button[data-tab="settings"] { display: none; }
+  nav .dot { position: absolute; top: 2px; left: calc(50% + 6px); margin: 0; background: var(--danger); }
+  main { padding: 6px 16px calc(96px + env(safe-area-inset-bottom)); max-width: 720px; }
+  .card { border: 0; border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; }
+  .muted { font-size: 13px; color: var(--muted); line-height: 1.35; }
+  input, select, textarea { border: 0; background: var(--chip); border-radius: 10px; padding: 9px 12px; font-size: 17px; outline: none; }
+  .card input, .card select { background: var(--chip); }
+  input::placeholder, textarea::placeholder { color: var(--muted); }
+  button.btn, label.btn, a.btn { border: 0; background: var(--accent-bg); color: var(--accent); font-weight: 600; border-radius: 12px; padding: 10px 14px; }
+  button.primary, label.primary, .btn.primary { background: var(--accent); color: #fff; border: 0; }
+  .mic { border: 0; background: var(--chip); color: var(--accent); width: 40px; border-radius: 20px; font-size: 19px; display: inline-flex; align-items: center; justify-content: center; }
+  .mic.rec { background: var(--danger); color: #fff; }
+  .chips { margin: 0 -16px 12px; padding: 0 16px; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chips button { border: 0; background: var(--card); font-size: 15px; padding: 6px 14px; border-radius: 16px; }
+  .chips button.on { background: var(--accent); color: #fff; }
+  .card .chips { margin: 0 0 8px; padding: 0; }
+  .card .chips button { background: var(--chip); }
+  .card .chips button.on { background: var(--accent); }
+  .cathead { font-size: 13px; font-weight: 400; color: var(--muted); text-transform: uppercase; letter-spacing: .02em; margin: 16px 0 4px; }
+  .cathead span { font-weight: 400 !important; }
+  .sitem, .pitem, .ritem, .mrow, .prod, .set, .ing, .step { border-top: .5px solid var(--line); }
+  .sitem { padding: 10px 0; align-items: center; }
+  .sitem input[type=checkbox], .ritem input[type=checkbox] { -webkit-appearance: none; appearance: none; width: 24px; height: 24px; border-radius: 12px;
+    border: 1.5px solid var(--ter); background: none; padding: 0; margin: 0; cursor: pointer; flex: none; }
+  .sitem input[type=checkbox]:checked, .ritem input[type=checkbox]:checked { background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center/14px no-repeat; border-color: var(--accent); }
+  .sitem.done .st { color: var(--muted); }
+  .switch { -webkit-appearance: none; appearance: none; width: 51px !important; height: 31px; border-radius: 16px; background: var(--chip); position: relative; flex: none; cursor: pointer; transition: background .2s; margin: 0; padding: 0; border: 0; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 14px; background: #fff; box-shadow: 0 3px 8px rgba(0,0,0,.15), 0 3px 1px rgba(0,0,0,.06); transition: transform .2s; }
+  .switch:checked { background: #34c759; } .switch:checked::after { transform: translateX(20px); }
+  .set { padding: 11px 0; } .set input[type=number], .set select { background: none; text-align: right; color: var(--muted); padding: 0; width: 120px; }
+  .src, .tag, .left { border-radius: 6px; font-size: 12px; font-weight: 500; padding: 2px 6px; }
+  .left.soon { background: rgba(255,149,0,.16); color: var(--warn); }
+  .qty { gap: 6px; } .qty button { border: 0; background: var(--chip); border-radius: 14px; width: 28px; height: 28px; color: var(--accent); font-weight: 600; }
+  .qty span { min-width: 56px; font-size: 15px; }
+  .xbtn { color: var(--ter); }
+  .pitem { padding: 10px 0; }
+  .pitem.check { background: none; border-left: 0; padding-left: 0; }
+  .pitem.check > span:first-child::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 4px; background: var(--warn); margin-right: 8px; vertical-align: 2px; }
+  .planbar { background: var(--accent-bg); color: var(--text); border-radius: 12px; padding: 12px 16px; font-size: 15px; }
+  .planbar a { color: var(--accent); font-weight: 600; }
+  .toast { left: 50%; top: 45%; bottom: auto; transform: translate(-50%, -50%) scale(.9); background: rgba(30,30,30,.86); border-radius: 14px;
+    -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); font-weight: 500; transition: opacity .2s, transform .2s; text-align: center; max-width: 80%; }
+  .toast.show { transform: translate(-50%, -50%) scale(1); }
+  .sheet { z-index: 20; } .sheet > div { background: var(--bg); border-radius: 12px 12px 0 0; padding: 16px 16px calc(20px + env(safe-area-inset-bottom)); }
+  .acbox { border: 0; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.18); }
+  .acbox button { border-top: .5px solid var(--line); }
+  .rcard { border: 0; border-radius: 12px; }
+  .rcard .t { font-size: 15px; font-weight: 600; }
+  .approve { bottom: calc(66px + env(safe-area-inset-bottom)); border-radius: 14px; }
+  .empty { color: var(--muted); }
+  .bar { height: 6px; background: var(--chip); } .bar > div { background: var(--accent); }
+  .back { color: var(--accent); font-size: 17px; }
+  .offer { font-size: 15px; } .prod { padding: 12px 0; }
+  .days input { accent-color: var(--accent); }
+  .seg { display: flex; background: var(--chip); border-radius: 9px; padding: 2px; margin: 0 0 12px !important; }
+  .seg button { flex: 1; background: none !important; color: var(--text) !important; font-size: 13px; font-weight: 500; padding: 6px 4px; border-radius: 7px; }
+  .seg button.on { background: var(--seg) !important; box-shadow: 0 3px 8px rgba(0,0,0,.12), 0 3px 1px rgba(0,0,0,.04); font-weight: 600; }
+  .card.list { padding: 0 16px; }
+  .lrow { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 8px; border: 0; background: none; color: var(--accent);
+    font: inherit; font-size: 17px; text-align: left; padding: 12px 0; cursor: pointer; }
+  .lrow + .lrow { border-top: .5px solid var(--line); }
+  .lrow.danger { color: var(--danger); }
+  .addbtn { width: 40px; height: 40px; padding: 0 !important; border-radius: 20px !important; flex: none; font-size: 24px !important; font-weight: 400 !important; line-height: 1; }
+  .mic { height: 40px; }
+
 </style>
 </head>
 <body>
 <header>
-  <h1>Еда</h1>
-  <nav>
-    <button data-tab="menu">Меню</button>
-    <button data-tab="recipes" class="on">Рецепты</button>
-    <button data-tab="shopping">Покупки</button>
-    <button data-tab="home">Склад</button>
-    <button data-tab="prices">Цены</button>
-    <button data-tab="settings">Настройки</button>
-  </nav>
+  <div class="acts"><button class="round" id="gear" aria-label="Настройки"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div>
+  <h1 id="title">Рецепты</h1>
 </header>
+<nav>
+  <button data-tab="menu"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></svg><span class="lbl">Меню</span></button>
+  <button data-tab="recipes" class="on"><svg class="i" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5v15A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg><span class="lbl">Рецепты</span></button>
+  <button data-tab="shopping"><svg class="i" viewBox="0 0 24 24"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2 2h3l2.7 13.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L23 6H6"/></svg><span class="lbl">Покупки</span></button>
+  <button data-tab="home"><svg class="i" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v13h18z"/><path d="M3 8h18M8 21v-6h8v6"/></svg><span class="lbl">Склад</span></button>
+  <button data-tab="prices"><svg class="i" viewBox="0 0 24 24"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8z"/><circle cx="7" cy="7" r="1.5"/></svg><span class="lbl">Цены</span></button>
+  <button data-tab="settings"><span class="lbl">Настройки</span></button>
+</nav>
 <main>
 <div id="planbar" class="planbar" style="display:none"></div>
 
 <section id="recipes" class="on">
-  <div class="chips" id="rtabs" style="margin-bottom:12px">
-    <button data-r="menu" class="on">🗓 Из меню</button><button data-r="all">📖 Все рецепты</button>
+  <div class="chips seg" id="rtabs" style="margin-bottom:12px">
+    <button data-r="menu" class="on">Из меню</button><button data-r="all">Все рецепты</button>
   </div>
   <div id="rmenu"></div>
   <div id="rlist" style="display:none">
@@ -158,18 +250,18 @@
       <div style="font-weight:600;margin-bottom:6px">У меня есть…</div>
       <form id="hform" class="row">
         <input id="have" placeholder="курица, рис, морковь" autocomplete="off">
-        <button type="button" class="mic" id="mic" aria-label="Сказать голосом">🎤</button>
+        <button type="button" class="mic" id="mic" aria-label="Сказать голосом"><svg class="i" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></button>
         <button class="btn primary" style="flex:none">Найти</button>
       </form>
       <div id="haveinfo" class="muted" style="margin-top:6px"></div>
     </div>
     <div id="suggest"></div>
     <div class="row" style="margin-bottom:10px">
-      <input id="rsearch" placeholder="🔍 Найти блюдо: ризотто, плов…" autocomplete="off">
+      <input id="rsearch" placeholder="Найти блюдо: ризотто, плов…" autocomplete="off">
       <button class="btn" type="button" style="flex:none" onclick="editRecipe()">+ Свой</button>
     </div>
     <div class="chips" id="rfilter"></div>
-    <div class="chips" id="rflags" style="flex-wrap:wrap"></div>
+    <div class="chips" id="rflags"></div>
     <div class="row" style="margin-bottom:10px">
       <select id="rsort">
         <option value="">Порядок по умолчанию</option>
@@ -188,19 +280,19 @@
     <div id="shinfo" class="muted" style="margin-bottom:6px">Голосом: «добавь молоко, хлеб и мыло».</div>
     <form id="shform" class="row">
       <input id="shadd" placeholder="Добавить: молоко, хлеб…" autocomplete="off">
-      <button type="button" class="mic" id="shmic" aria-label="Сказать голосом">🎤</button>
-      <button class="btn primary" style="flex:none">+</button>
+      <button type="button" class="mic" id="shmic" aria-label="Сказать голосом"><svg class="i" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></button>
+      <button class="btn primary addbtn" aria-label="Добавить">+</button>
     </form>
   </div>
   <div class="card" id="shlist"><div class="empty">Загружаю…</div></div>
-  <div class="row">
-    <button class="btn" id="shclear">Убрать купленное</button>
-    <button class="btn" id="shall" style="flex:none;color:var(--danger)">Удалить все</button>
-    <label class="btn primary" style="text-align:center;flex:none">📷 Чек<input type="file" accept="image/*,application/pdf" id="rcpt" style="display:none"></label>
-    <button class="btn" style="flex:none" id="rcptlink">🔗</button>
+  <div class="card list">
+    <label class="lrow">Сфотографировать чек<span class="muted">фото или PDF</span><input type="file" accept="image/*,application/pdf" id="rcpt" style="display:none"></label>
+    <button class="lrow" id="rcptlink">Чек по ссылке из SMS</button>
+    <button class="lrow" id="shclear">Убрать купленное</button>
+    <button class="lrow danger" id="shall">Удалить весь список</button>
   </div>
   <div id="rcptbox"></div>
-  <div class="muted" style="margin:8px 0 14px">Удалить пункт — долгое нажатие. 📖 — добавлено из рецепта, 🗓 — из меню. Отмеченное купленным само уходит в историю на следующий день. Это тот же «Список покупок», что в Home Assistant и у Джарвиса.</div>
+  <div class="muted" style="margin:8px 0 14px">Удалить пункт — долгое нажатие. Метки «рецепт» и «меню» — откуда пункт. Отмеченное купленным само уходит в историю на следующий день. Это тот же «Список покупок», что в Home Assistant и у Джарвиса.</div>
   <div class="card">
     <div style="font-weight:600;margin-bottom:6px">История покупок <span class="muted">· 30 дней</span></div>
     <div id="shhist"><div class="muted">Пока пусто</div></div>
@@ -212,13 +304,13 @@
   <div class="card">
     <form id="pform" class="row">
       <input id="padd" placeholder="Добавить на склад: баклажан 1…" autocomplete="off">
-      <button type="button" class="mic" id="pmic" aria-label="Сказать голосом">🎤</button>
-      <button class="btn primary" style="flex:none">+</button>
+      <button type="button" class="mic" id="pmic" aria-label="Сказать голосом"><svg class="i" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></button>
+      <button class="btn primary addbtn" aria-label="Добавить">+</button>
     </form>
     <div class="chips" id="punits" style="display:none;margin-top:8px"></div>
     <div id="pinfo" class="muted" style="margin-top:6px">Сюда само попадает то, что отмечено купленным, и то, что распознано в чеке. Количество: «картошка 2 кг», «вода 6 бутылок», «яйца 10».</div>
   </div>
-  <button class="btn primary" style="width:100%;margin-bottom:12px" id="pcook">🍳 Что приготовить из того, что на складе</button>
+  <button class="btn primary" style="width:100%;margin-bottom:12px" id="pcook">Что приготовить из того, что на складе</button>
   <div id="psuggest"></div>
   <div id="pcheck"></div>
   <div class="card" id="plist"><div class="empty">Загружаю…</div></div>
@@ -230,13 +322,13 @@
   <div class="card">
     <form id="sform" class="row">
       <input id="q" placeholder="молоко, сметана, חזה עוף…" autocomplete="off">
-      <button type="button" class="mic" id="qmic" aria-label="Сказать голосом">🎤</button>
+      <button type="button" class="mic" id="qmic" aria-label="Сказать голосом"><svg class="i" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></button>
       <button class="btn primary" style="flex:none">Найти</button>
     </form>
     <div id="qinfo" class="muted" style="margin-top:6px">Можно несколько через запятую или голосом: «почём сметана и молоко».</div>
   </div>
   <div class="row" style="margin-bottom:10px">
-    <button class="btn" id="ftoggle" type="button" style="flex:none">⚙︎ Фильтры</button>
+    <button class="btn" id="ftoggle" type="button" style="flex:none">Фильтры</button>
     <select id="f_sort" style="flex:1">
       <option value="rel">Сначала самое подходящее</option>
       <option value="cheap">Сначала дешёвые</option>
@@ -318,6 +410,7 @@
 </div></div>
 <div class="toast" id="toast"></div>
 <script>
+const MIC_SVG = '<svg class="i" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg>';
 const DAYS = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
 const DAY_FULL = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
 const MEALS = [["breakfast", "Завтрак"], ["lunch", "Обед"], ["dinner", "Ужин"]];
@@ -331,8 +424,10 @@ async function api(path, opts = {}) {
   return res.json();
 }
 
+$("gear").onclick = () => goTab("settings");
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
+  $("title").textContent = b.querySelector(".lbl").textContent; window.scrollTo(0, 0);
   document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === b.dataset.tab));
   if (b.dataset.tab === "settings") loadSettings();
   if (b.dataset.tab === "shopping") loadShopping();
@@ -423,7 +518,7 @@ function renderPrices() {
   sel.innerHTML = '<option value="">любой</option>' + [...brands].sort((a, b) => a.localeCompare(b, "he")).map((b) => `<option ${b === keep ? "selected" : ""}>${esc(b)}</option>`).join("");
   const active = F.chains.length || F.max || F.kind || F.brand || F.all;
   $("fcount").innerHTML = active ? `Показано ${shown} из ${total} · фильтры включены` : "";
-  $("ftoggle").textContent = active ? "⚙︎ Фильтры •" : "⚙︎ Фильтры";
+  $("ftoggle").textContent = active ? "Фильтры •" : "Фильтры";
   $("results").innerHTML = html;
 }
 $("sform").onsubmit = async (e) => {
@@ -617,12 +712,12 @@ function toast(text) {
 // ---------- recipes ----------
 let RECIPES = [], RFILTER = "все", RFLAGS = [], RSORT = "";
 const TAGS = ["все", "суп", "второе", "завтрак", "салат", "мои"];
-const FLAGS = [["быстрые", "⚡ Быстрые (до 30 мин)"], ["лёгкие", "🥗 Диетические"], ["мясные", "🥩 Мясные"],
-  ["с курицей", "🍗 С курицей"], ["говядина и фарш", "🐄 Говядина и фарш"], ["рыба", "🐟 Рыба"],
-  ["вегетарианские", "🌱 Вегетарианские"], ["веганские", "🥦 Веганские"], ["бюджетные", "💰 Бюджетные"],
-  ["на 2 дня", "📅 На 2 дня"], ["без духовки", "🔥 Без духовки"], ["в духовке", "♨️ В духовке"],
-  ["мультиварка / аэрогриль", "🍲 Мультиварка / аэрогриль"]];
-const FLAG_ICON = Object.fromEntries(FLAGS.map(([k, l]) => [k, l.split(" ")[0]]));
+const FLAGS = [["быстрые", "До 30 минут"], ["лёгкие", "Диетические"], ["мясные", "Мясные"],
+  ["с курицей", "С курицей"], ["говядина и фарш", "Говядина и фарш"], ["рыба", "Рыба"],
+  ["вегетарианские", "Вегетарианские"], ["веганские", "Веганские"], ["бюджетные", "Бюджетные"],
+  ["на 2 дня", "На 2 дня"], ["без духовки", "Без духовки"], ["в духовке", "В духовке"],
+  ["мультиварка / аэрогриль", "Мультиварка / аэрогриль"]];
+const FLAG_ICON = {"быстрые": "быстро", "лёгкие": "лёгкое", "вегетарианские": "вегет.", "рыба": "рыба", "бюджетные": "дёшево"};
 const photoUrl = (id, v) => "api/photo?id=" + encodeURIComponent(id) + (v ? "&v=" + v : "");
 async function loadRecipes() {
   RECIPES = await api("api/recipes");
@@ -659,7 +754,7 @@ function renderGrid() {
 function rcard(r, extra = "") {
   return `<div class="rcard" onclick="openRecipe('${esc(r.id)}')"><img loading="lazy" src="${photoUrl(r.id)}" alt="" onerror="this.style.visibility='hidden'">` +
     `<div class="t">${esc(r.name)}</div><div class="m muted">${r.minutes} мин · ${r.days > 1 ? "на " + r.days + " дня" : r.servings + " порц."}` +
-    ` <span title="${esc((r.flags || []).join(", "))}">${(r.flags || []).filter((f) => ["быстрые", "лёгкие", "вегетарианские", "рыба", "бюджетные"].includes(f)).map((f) => FLAG_ICON[f]).join("")}</span>${extra}</div></div>`;
+    ` <span title="${esc((r.flags || []).join(", "))}">${(r.flags || []).filter((f) => ["быстрые", "лёгкие", "вегетарианские", "рыба", "бюджетные"].includes(f)).map((f) => `<span class="tag" style="background:var(--chip);margin-right:4px">${FLAG_ICON[f]}</span>`).join("")}</span>${extra}</div></div>`;
 }
 $("hform").onsubmit = async (e) => {
   e.preventDefault();
@@ -701,7 +796,7 @@ window.openRecipe = async (id) => {
         <button class="btn" onclick="cooked('${esc(r.id)}')">✓ Приготовили</button>
       </div>
       <div class="row" style="margin-top:8px">
-        <button class="btn" onclick="toMenu('${esc(r.id)}')">🗓 В меню</button>
+        <button class="btn" onclick="toMenu('${esc(r.id)}')">В меню</button>
         ${r.user ? `<button class="btn" onclick="editRecipe('${esc(r.id)}')">✎ Изменить</button><button class="btn" style="flex:none;color:var(--danger)" onclick="deleteRecipe('${esc(r.id)}')">Удалить</button>` : ""}
       </div>
       <div class="muted" style="margin-top:6px">✓ есть на складе · ◐ есть, но мало · ○ докупить. Соль, масло и специи в список не попадают. Цены «от» — самый дешёвый похожий товар, ориентир.</div>
@@ -737,11 +832,10 @@ window.startTimer = (btn, min) => {
 // ---------- shopping ----------
 const CAT_ORDER = ["Овощи и фрукты", "Хлеб", "Молочное и яйца", "Мясо и рыба", "Крупы и бакалея", "Сладкое и напитки", "Химия", "Уход", "Для дома", "Детское", "Для животных", "Аптека", "Другое"];
 const SHOP_ORDER = ["Продукты", "Химия", "Уход", "Для дома", "Детское", "Для животных", "Аптека", "Другое"];
-const CAT_ICON = {"Овощи и фрукты": "🥕", "Хлеб": "🍞", "Молочное и яйца": "🥛", "Мясо и рыба": "🍗", "Крупы и бакалея": "🌾",
-  "Сладкое и напитки": "🍪", "Химия": "🧽", "Уход": "🧴", "Для дома": "🧻", "Детское": "🍼", "Для животных": "🐾", "Аптека": "💊", "Другое": "🛒", "Продукты": "🥕", "Куплено": "✓"};
+const CAT_ICON = {};
 function shopRow(i) {
-  const src = i.source === "recipe" ? `<span class="src" title="Из рецепта: ${esc(i.source_name)}">📖 ${esc(i.source_name)}</span>`
-    : i.source === "menu" ? `<span class="src" title="Из меню">🗓 меню</span>` : "";
+  const src = i.source === "recipe" ? `<span class="src" title="Из рецепта: ${esc(i.source_name)}">${esc(i.source_name)}</span>`
+    : i.source === "menu" ? `<span class="src" title="Из меню">меню</span>` : "";
   let desc = esc((i.description || "").replace(/\s*·?\s*(для|меню):.*$/, "").trim());
   const ch = (window.CHAINS || []).map((c) => c.name).concat(window.OWN || []).find((c) => desc.startsWith(esc(c)));
   if (ch) desc = logo(ch) + desc;
@@ -822,7 +916,7 @@ function micFor(btnId, infoId, onText) {
 async function startRec(btnId, infoId, onText) {
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}}); }
-  catch (e) { toast("Нет доступа к микрофону. Можно надиктовать с клавиатуры 🎤"); return; }
+  catch (e) { toast("Нет доступа к микрофону. Можно надиктовать с клавиатуры"); return; }
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(4096, 1, 1);
@@ -836,7 +930,7 @@ async function startRec(btnId, infoId, onText) {
 async function stopRec() {
   if (!rec) return;
   const r = rec; rec = null; clearTimeout(r.timer);
-  $(r.btnId).classList.remove("rec"); $(r.btnId).textContent = "🎤";
+  $(r.btnId).classList.remove("rec"); $(r.btnId).innerHTML = MIC_SVG;
   r.proc.disconnect(); r.src.disconnect(); r.stream.getTracks().forEach((t) => t.stop());
   const rate = r.ctx.sampleRate; r.ctx.close();
   const wav = toWav16k(r.chunks, rate);
@@ -938,9 +1032,9 @@ async function loadPantry(data) {
 }
 function setStockBadge(n) {
   const b = document.querySelector('nav button[data-tab="home"]');
-  b.innerHTML = "Склад" + (n ? `<span class="dot">${n}</span>` : "");
+  b.querySelector(".dot")?.remove(); if (n) b.insertAdjacentHTML("beforeend", `<span class="dot">${n}</span>`);
   const note = $("pcheck");
-  if (note) note.innerHTML = n ? `<div class="card" style="border-color:#f08c00">⚠️ Проверь ${n} ${n === 1 ? "продукт" : "продукта"}: неизвестно сколько. Нажми «укажи сколько» у выделенных.</div>` : "";
+  if (note) note.innerHTML = n ? `<div class="card" style="color:var(--warn);font-size:15px">Проверь ${n} ${n === 1 ? "продукт" : "продукта"}: неизвестно сколько. Нажми «укажи сколько» у выделенных.</div>` : "";
 }
 async function refreshStockBadge() { try { const d = await api("api/pantry"); setStockBadge(d.items.filter((i) => i.check).length); } catch (e) {} }
 setInterval(refreshStockBadge, 60000);
@@ -998,7 +1092,7 @@ $("punits").onclick = (e) => {
 micFor("pmic", "pinfo", (t) => { $("padd").value = splitItems(t).join(", "); $("pform").requestSubmit(); });
 attachAc("padd", (inp, head, name) => { inp.value = head + cap(name) + ", "; inp.focus(); });
 $("pcook").onclick = async () => {
-  if ($("psuggest").innerHTML) { $("psuggest").innerHTML = ""; $("pcook").textContent = "🍳 Что приготовить из того, что на складе"; return; }
+  if ($("psuggest").innerHTML) { $("psuggest").innerHTML = ""; $("pcook").textContent = "Что приготовить из того, что на складе"; return; }
   $("pcook").textContent = "✕ Скрыть подборку";
   const r = await api("api/cook?have=__pantry__&limit=200");
   window.PSUG = r.recipes; window.PPAGE = 0;
@@ -1029,7 +1123,7 @@ window.cooked = async (id) => {
 let RCPT = null;
 $("rcpt").onchange = async (e) => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
-  $("rcptbox").innerHTML = '<div class="card empty">📷 Читаю чек… это 15–30 секунд</div>';
+  $("rcptbox").innerHTML = '<div class="card empty">Читаю чек… это 15–30 секунд</div>';
   try {
     const pdf = f.type === "application/pdf";
     const img = pdf ? f : await shrink(f);
@@ -1065,7 +1159,7 @@ function renderReceipt() {
   const r = RCPT;
   $("rcptbox").innerHTML = `<div class="card">
     <div style="font-weight:600;margin-bottom:6px">Проверь чек</div>
-    ${r.old ? `<div class="muted" style="color:#f08c00;margin-bottom:6px">⚠️ Чек старый (${esc(r.date)}) — список покупок не трогаю. Сними галочки с того, чего уже нет дома.</div>` : ""}
+    ${r.old ? `<div class="muted" style="color:var(--warn);margin-bottom:6px">Чек старый (${esc(r.date)}) — список покупок не трогаю. Сними галочки с того, чего уже нет дома.</div>` : ""}
     <div class="row" style="margin-bottom:6px"><input id="rc_store" value="${esc(r.store)}" placeholder="Магазин"><input id="rc_date" type="date" value="${esc(r.date)}"></div>
     ${r.items.map((it, n) => `<div class="ritem"><input type="checkbox" ${it.keep === false ? "" : "checked"} onchange="RCPT.items[${n}].keep=this.checked">
       <div style="flex:1"><input type="text" value="${esc(it.ru && it.ru !== "?" ? it.ru : "")}" placeholder="${esc(it.he || "")}" onchange="RCPT.items[${n}].ru=this.value">
@@ -1167,7 +1261,7 @@ window.chooseDish = async (n, meal) => {
       <span class="muted">${a.minutes} мин · ${money(a.cost)}</span></div>`).join("");
   };
   $("sheettext").innerHTML = `<div style="font-weight:600;margin-bottom:8px">${esc(PLAN.days[n].label)}, ${MEALS_RU[meal].toLowerCase()}</div>
-    <input id="altq" placeholder="🔍 Поиск по рецептам" autocomplete="off" style="margin-bottom:8px">
+    <input id="altq" placeholder="Поиск по рецептам" autocomplete="off" style="margin-bottom:8px">
     <div class="pitem" style="cursor:pointer;color:var(--warn)" onclick="clearDish(${n}, '${meal}')"><span>— Ничего не готовить</span><span class="muted">едим вне дома</span></div>
     <div id="altlist" style="max-height:50vh;overflow:auto"></div>`;
   $("sheetok").style.display = "none";
