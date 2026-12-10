@@ -846,13 +846,25 @@ def speech_to_text(wav, language="ru"):
     if not stts:
         raise RuntimeError("в Home Assistant нет доступного распознавания речи")
     last_error = None
+    auth = {"Authorization": f"Bearer {SUPERVISOR_TOKEN}"}
     for entity in stts:
+        url = f"http://supervisor/core/api/stt/{entity}"
+        lang = language
+        try:  # ask the engine what it accepts, and pick its Russian code
+            with urllib.request.urlopen(urllib.request.Request(url, headers=auth), timeout=10) as resp:
+                caps = json.loads(resp.read().decode("utf-8"))
+            langs = caps.get("languages") or []
+            lang = next((l for l in langs if l.lower() == language), None) or \
+                next((l for l in langs if l.lower().startswith(language)), None) or lang
+            log.info("STT %s accepts %s", entity, {k: v for k, v in caps.items() if k != "languages"})
+        except Exception:  # pylint: disable=broad-except
+            caps = {}
         req = urllib.request.Request(
-            f"http://supervisor/core/api/stt/{entity}", data=wav, method="POST",
+            url, data=wav, method="POST",
             headers={
-                "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
+                **auth,
                 "Content-Type": "audio/wav",
-                "X-Speech-Content": f"format=wav; codec=pcm; sample_rate=16000; bit_rate=16; channel=1; language={language}",
+                "X-Speech-Content": f"format=wav; codec=pcm; sample_rate=16000; bit_rate=16; channel=1; language={lang}",
             },
         )
         try:
@@ -862,7 +874,7 @@ def speech_to_text(wav, language="ru"):
                 return {"text": result["text"].strip(), "engine": entity}
             last_error = f"{entity}: {result}"
         except urllib.error.HTTPError as exc:
-            last_error = f"{entity}: HTTP {exc.code} {exc.read()[:200]!r}"
+            last_error = f"{entity}: HTTP {exc.code} {exc.read()[:200]!r} caps={ {k: v for k, v in caps.items() if k != 'languages'} } lang={lang}"
         except Exception as exc:  # pylint: disable=broad-except
             last_error = f"{entity}: {type(exc).__name__} {exc}"
         log.warning("STT %s", last_error)
