@@ -583,7 +583,11 @@ def search(query, limit=15, manual_query=None):
         prod["match"] = rel - (1 if rel and demoted(qtok, prod["name"]) else 0)
     result = [p for p in result if p["match"] > 0]
     # exact matches first; inside a group fresh/weighted goods first, then by price
-    result.sort(key=lambda p: (-p["match"], not p.get("weighted"), p["best_price"]))
+    for prod in result:
+        prod["starts"] = prod.get("manual") or starts_with_query(qtok, prod["name"])
+    # exact matches first; then names that start with the asked word (חלב 3% before שוקו חלב);
+    # fresh goods by weight before packed ones only for cuts like "בקר מס 3"; then price
+    result.sort(key=lambda p: (-p["match"], not p["starts"], not p.get("weighted"), p["best_price"]))
     return result[:limit]
 
 
@@ -600,32 +604,50 @@ def tokens(text):
     return [t for t in _TOKEN_RE.findall((text or "").replace("'", "").replace('"', "").lower()) if t]
 
 
-def word_matches(token, word):
+PLURAL_ENDINGS = ("ים", "ות", "יות")
+
+
+def word_matches(token, word, construct=False):
+    """Whole-word match with Hebrew one-letter prefixes (ו/ה/ב/ל/מ/ש/כ) and plural
+    endings only — so חלב finds חלב but not חלבה (halva) or חלבי (dairy)."""
     if token.isdigit() or word.isdigit():
         return token == word
-    if word == token:
-        return True
-    if len(word) == len(token) + 1 and word[0] in HE_PREFIXES and word[1:] == token:
-        return True
-    # plural/feminine endings (ים, ות, ה, ת) but not a different word (בקר vs בקרטון)
-    base = word[1:] if word[0] in HE_PREFIXES and word[1:].startswith(token) else word
-    return len(token) >= 3 and base.startswith(token) and len(base) - len(token) <= 2
+    for w in (word, word[1:] if len(word) > len(token) and word[0] in HE_PREFIXES else None):
+        if not w:
+            continue
+        if w == token:
+            return True
+        if w.startswith(token) and len(token) >= 3:
+            rest = w[len(token):]
+            if rest in PLURAL_ENDINGS or (construct and rest == "י"):
+                return True
+        # עגבני (stem in the dictionary) -> עגבניות
+        if token.endswith("י") and w.startswith(token) and w[len(token):] in ("ות", "ה", "ם"):
+            return True
+    return False
 
 
-def name_has(token, words):
-    return any(word_matches(token, w) for w in words)
+def name_has(token, words, construct=False):
+    return any(word_matches(token, w, construct) for w in words)
 
 
 def relevance(query_tokens, name):
-    """2 = every query word is a whole word in the name, 1 = the main word is, 0 = only substrings."""
+    """2 = every query word is a whole word in the name, 1 = the main word is, 0 = no."""
     words = tokens(name)
-    hits = [name_has(t, words) for t in query_tokens]
+    hits = [name_has(t, words, construct=i < len(query_tokens) - 1) for i, t in enumerate(query_tokens)]
     if all(hits):
         return 2
     main = [t for t in query_tokens if not t.isdigit() and t not in ("מס",)]
     if main and name_has(main[0], words):
         return 1
     return 0
+
+
+def starts_with_query(query_tokens, name):
+    """The product *is* the thing asked for: its name starts with the main query word."""
+    words = tokens(name)
+    main = [t for t in query_tokens if not t.isdigit() and t != "מס"]
+    return bool(words and main and word_matches(main[0], words[0], construct=True))
 
 
 def demoted(query_tokens, name):
@@ -679,7 +701,7 @@ def find(query, limit=20):
             if rel >= 1 and not demoted(qtok, prod["name"]):
                 prod["match"] = 1
                 related.append(prod)
-        related.sort(key=lambda p: (not p.get("weighted"), p["best_price"]))
+        related.sort(key=lambda p: (not starts_with_query(qtok, p["name"]), not p.get("weighted"), p["best_price"]))
     main_word = next((w for w in query.split() if _CYR.search(w)), None) or (he.split()[0] if he else query)
     return {"query": query, "hebrew": he, "unknown": unknown, "results": exact[:limit],
             "related": related[:40], "related_total": len(related), "main_word": main_word}
