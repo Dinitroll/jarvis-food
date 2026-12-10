@@ -488,6 +488,9 @@ def ru_to_he(query):
     """Translate a Russian food query word by word. Returns (hebrew, unknown)."""
     text = query.lower().replace("ё", "е").strip()
     text = re.sub(r"(?:номер|номеро?к|№|нр\.?)\s*(\d+)", r"מס \1", text)
+    exact = vocab.NORM.get(text)
+    if exact:
+        return exact, []
     cyr = " ".join(w for w in text.split() if _CYR.search(w))
     whole = vocab.lookup(cyr) if cyr else None
     if whole:
