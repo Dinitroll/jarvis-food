@@ -164,6 +164,26 @@
     </form>
     <div id="qinfo" class="muted" style="margin-top:6px">Можно несколько через запятую или голосом: «почём сметана и молоко».</div>
   </div>
+  <div class="row" style="margin-bottom:10px">
+    <button class="btn" id="ftoggle" type="button" style="flex:none">⚙︎ Фильтры</button>
+    <select id="f_sort" style="flex:1">
+      <option value="rel">Сначала самое подходящее</option>
+      <option value="cheap">Сначала дешёвые</option>
+      <option value="dear">Сначала дорогие</option>
+      <option value="unit">Выгоднее за кг / литр</option>
+      <option value="name">По названию</option>
+    </select>
+  </div>
+  <div class="card" id="fpanel" style="display:none">
+    <div style="font-weight:600;margin-bottom:6px">Магазины</div>
+    <div class="chips" id="f_chains" style="flex-wrap:wrap"></div>
+    <div class="set"><label>Цена до, ₪</label><input type="number" id="f_max" min="0" step="1" placeholder="любая"></div>
+    <div class="set"><label>Вид</label><select id="f_kind"><option value="">всё</option><option value="w">только на развес</option><option value="p">только фасованное</option></select></div>
+    <div class="set"><label>Производитель</label><select id="f_brand"><option value="">любой</option></select></div>
+    <div class="set"><label>Только где есть во всех выбранных магазинах</label><input type="checkbox" class="switch" id="f_all"></div>
+    <button class="btn" type="button" id="freset" style="width:100%;margin-top:6px">Сбросить фильтры</button>
+  </div>
+  <div id="fcount" class="muted" style="margin-bottom:6px"></div>
   <div id="results"></div>
   <div class="muted" id="pstatus" style="text-align:center"></div>
 </section>
@@ -265,6 +285,82 @@ function splitItems(text) {
   t = t.replace(/\s+(в список( покупок)?|сейчас)$/i, "");
   return t.split(/\s*(?:,|;|\sи\s|\sда\s|\sа также\s)\s*/i).map((x) => x.trim()).filter(Boolean);
 }
+// ---------- price search + filters ----------
+let LAST = null;
+const F_DEFAULT = {sort: "rel", chains: [], max: "", kind: "", brand: "", all: false};
+let F = (() => { try { return {...F_DEFAULT, ...JSON.parse(localStorage.getItem("food_filters") || "{}"), brand: ""}; } catch (e) { return {...F_DEFAULT}; } })();
+function saveF() { try { localStorage.setItem("food_filters", JSON.stringify(F)); } catch (e) {} }
+$("ftoggle").onclick = () => { const p = $("fpanel"); p.style.display = p.style.display === "none" ? "" : "none"; };
+$("f_sort").value = F.sort;
+$("f_max").value = F.max; $("f_kind").value = F.kind; $("f_all").checked = F.all;
+$("f_sort").onchange = () => { F.sort = $("f_sort").value; saveF(); renderPrices(); };
+$("f_max").oninput = () => { F.max = $("f_max").value; saveF(); renderPrices(); };
+$("f_kind").onchange = () => { F.kind = $("f_kind").value; saveF(); renderPrices(); };
+$("f_brand").onchange = () => { F.brand = $("f_brand").value; renderPrices(); };
+$("f_all").onchange = () => { F.all = $("f_all").checked; saveF(); renderPrices(); };
+$("freset").onclick = () => { F = {...F_DEFAULT}; saveF(); $("f_sort").value = "rel"; $("f_max").value = ""; $("f_kind").value = ""; $("f_all").checked = false; renderChainChips(); renderPrices(); };
+async function renderChainChips() {
+  if (!window.CHAINS) { try { window.CHAINS = await api("api/chains"); } catch (e) { window.CHAINS = []; } }
+  const names = window.CHAINS.filter((c) => c.enabled).map((c) => c.name).concat(["Мания"]);
+  $("f_chains").innerHTML = names.map((n) => `<button type="button" class="${F.chains.includes(n) ? "on" : ""}" data-c="${esc(n)}">${logo(n)}${esc(n)}</button>`).join("");
+}
+$("f_chains").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const c = b.dataset.c; F.chains = F.chains.includes(c) ? F.chains.filter((x) => x !== c) : [...F.chains, c];
+  saveF(); renderChainChips(); renderPrices();
+};
+renderChainChips();
+
+function unitPrice(p) {
+  const o = p.offers[0];
+  if (o && o.unit_price) return o.unit_price;
+  return p.weighted ? p.best_price : null;
+}
+function applyFilters(list) {
+  const max = parseFloat(F.max);
+  let out = list.map((p) => {
+    let offers = p.offers;
+    if (F.chains.length) offers = offers.filter((o) => F.chains.includes(o.chain));
+    return {...p, offers, best_price: offers.length ? Math.min(...offers.map((o) => o.price)) : null};
+  }).filter((p) => p.offers.length);
+  if (F.all && F.chains.length > 1) out = out.filter((p) => F.chains.every((c) => p.offers.some((o) => o.chain === c)));
+  if (!isNaN(max)) out = out.filter((p) => p.best_price <= max);
+  if (F.kind === "w") out = out.filter((p) => p.weighted);
+  if (F.kind === "p") out = out.filter((p) => !p.weighted);
+  if (F.brand) out = out.filter((p) => (p.manufacturer || "").trim() === F.brand);
+  const cmp = {
+    cheap: (a, b) => a.best_price - b.best_price,
+    dear: (a, b) => b.best_price - a.best_price,
+    unit: (a, b) => (unitPrice(a) ?? 1e9) - (unitPrice(b) ?? 1e9),
+    name: (a, b) => a.name.localeCompare(b.name, "he"),
+  }[F.sort];
+  if (cmp) out.sort(cmp);
+  return out;
+}
+function renderPrices() {
+  if (!LAST) return;
+  const {all, parts} = LAST;
+  let html = "", shown = 0, total = 0;
+  const brands = new Set();
+  all.forEach((r) => {
+    [...r.results, ...(r.related || [])].forEach((p) => p.manufacturer && brands.add(p.manufacturer.trim()));
+    const res = applyFilters(r.results), rel = applyFilters(r.related || []);
+    shown += res.length; total += r.results.length;
+    const head = parts.length > 1 ? `<div class="qhead">${esc(r.query)}${r.hebrew && r.hebrew !== r.query ? ` <span class="muted" dir="rtl">${esc(r.hebrew)}</span>` : ""}</div>` : "";
+    const lim = parts.length > 1 ? 4 : 30;
+    let body = res.length ? res.slice(0, lim).map(renderProduct).join("")
+      : `<div class="muted">${rel.length ? "Точно такого не нашлось — посмотри похожее ниже." : "Ничего не нашлось" + (r.results.length ? " с такими фильтрами." : ".")}</div>`;
+    if (rel.length) body += `<details ${res.length ? "" : "open"} style="margin-top:8px"><summary class="muted" style="cursor:pointer;padding:6px 0">Ещё товары, где есть «${esc(r.main_word || r.query)}» · ${rel.length}</summary>` +
+      rel.slice(0, 40).map(renderProduct).join("") + (rel.length > 40 ? `<div class="muted">и ещё ${rel.length - 40} — уточни запрос</div>` : "") + "</details>";
+    html += '<div class="card">' + head + body + "</div>";
+  });
+  const sel = $("f_brand"), keep = F.brand;
+  sel.innerHTML = '<option value="">любой</option>' + [...brands].sort((a, b) => a.localeCompare(b, "he")).map((b) => `<option ${b === keep ? "selected" : ""}>${esc(b)}</option>`).join("");
+  const active = F.chains.length || F.max || F.kind || F.brand || F.all;
+  $("fcount").innerHTML = active ? `Показано ${shown} из ${total} · фильтры включены` : "";
+  $("ftoggle").textContent = active ? "⚙︎ Фильтры •" : "⚙︎ Фильтры";
+  $("results").innerHTML = html;
+}
 $("sform").onsubmit = async (e) => {
   e.preventDefault();
   hideAc();
@@ -272,21 +368,13 @@ $("sform").onsubmit = async (e) => {
   if (!parts.length) return;
   $("results").innerHTML = '<div class="empty">Ищу…</div>';
   try {
-    const all = await Promise.all(parts.map((q) => api("api/find?limit=" + (parts.length > 1 ? 4 : 25) + "&q=" + encodeURIComponent(q))));
-    let info = "", html = "";
-    all.forEach((r) => {
-      if (r.unknown.length) info += "Не знаю перевод: " + r.unknown.map(esc).join(", ") + " — попробуй на иврите. ";
-      const head = parts.length > 1 ? `<div class="qhead">${esc(r.query)}${r.hebrew && r.hebrew !== r.query ? ` <span class="muted" dir="rtl">${esc(r.hebrew)}</span>` : ""}</div>` : "";
-      const rel = r.related || [];
-      let body = r.results.length ? r.results.map(renderProduct).join("")
-        : `<div class="muted">${rel.length ? "Точно такого не нашлось — посмотри похожее ниже." : "Ничего не нашлось."}</div>`;
-      if (rel.length) body += `<details ${r.results.length ? "" : "open"} style="margin-top:8px"><summary class="muted" style="cursor:pointer;padding:6px 0">Ещё товары, где есть «${esc(r.main_word || r.query)}» · ${r.related_total}</summary>` +
-        rel.map(renderProduct).join("") + (r.related_total > rel.length ? `<div class="muted">и ещё ${r.related_total - rel.length} — уточни запрос</div>` : "") + "</details>";
-      html += '<div class="card">' + head + body + "</div>";
-    });
+    const all = await Promise.all(parts.map((q) => api("api/find?limit=80&q=" + encodeURIComponent(q))));
+    let info = "";
+    all.forEach((r) => { if (r.unknown.length) info += "Не знаю перевод: " + r.unknown.map(esc).join(", ") + " — попробуй на иврите. "; });
     if (parts.length === 1 && all[0].hebrew && all[0].hebrew !== parts[0]) info = "Ищу на иврите: <b dir=rtl>" + esc(all[0].hebrew) + "</b>. " + info;
     $("qinfo").innerHTML = info;
-    $("results").innerHTML = html;
+    LAST = {all, parts};
+    renderPrices();
   } catch (err) {
     $("results").innerHTML = '<div class="empty">Ошибка: ' + esc(err.message) + "</div>";
   }
@@ -310,7 +398,15 @@ function renderProduct(p) {
   const more = p.offers.length > 4 ? `<div class="muted">и ещё ${p.offers.length - 4}</div>` : "";
   return `<div class="prod"><div class="pname">${esc(p.name)}</div>` +
     `<div class="muted" style="text-align:right" dir="rtl">${esc(p.manufacturer || "")} ${esc(size)}${p.weighted ? " · на развес, цена за кг" : ""}${p.manual ? " · вручную" : ""}</div>` +
+    (!p.weighted && p.offers[0] && p.offers[0].unit_price ? `<div class="muted" style="font-size:12px">≈ ${money(p.offers[0].unit_price)} за ${esc(unitLabel(p))}</div>` : "") +
     offers + more + "</div>";
+}
+function unitLabel(p) {
+  const u = String(p.unit || "");
+  if (/ליטר|מ"ל|מל/.test(u)) return /100/.test(u) ? "100 мл" : "литр";
+  if (/גרם|ג'|גר/.test(u)) return /100/.test(u) ? "100 г" : "кг";
+  if (/קילו|ק"ג|קג/.test(u)) return "кг";
+  return "единицу";
 }
 function shortStore(name, chain) {
   return String(name || "").replace("כל בו חצי חינם", "").replace("תוצרת חקלאית", "ירקות").trim();
