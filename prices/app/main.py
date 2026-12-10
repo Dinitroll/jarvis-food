@@ -2280,6 +2280,13 @@ class Handler(BaseHTTPRequestHandler):
                         PANTRY.add(name, source="вручную")
                 if data.get("remove"):
                     PANTRY.remove(data["remove"])
+                if data.get("edit"):
+                    PANTRY.edit(int(data["edit"]), data.get("name"), to_float(data.get("amount")), data.get("unit"),
+                                data.get("expires"), data.get("frozen"))
+                    if data.get("learn") and to_float(data.get("amount")):
+                        row = next((i for i in PANTRY.items() if i["id"] == int(data["edit"])), None)
+                        if row:
+                            learn_pack(row["name"], to_float(data["amount"]), data.get("unit"))
                 if data.get("set"):
                     PANTRY.set_amount(data["set"], to_float(data.get("amount")), data.get("unit"))
                     if data.get("learn") and to_float(data.get("amount")):

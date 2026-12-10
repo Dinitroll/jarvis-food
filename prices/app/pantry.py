@@ -16,7 +16,8 @@ SHELF_DAYS = {
 NOT_FOOD = {"Химия", "Уход", "Для дома", "Детское", "Для животных", "Аптека", "Химия и гигиена"}
 LONGER = {"яйца": 21, "сыр": 21, "сливочное масло": 30, "картошка": 21, "лук": 30, "морковь": 21,
           "чеснок": 30, "свёкла": 21, "капуста": 14, "лимон": 21, "яблоки": 21}
-FROZEN_WORDS = ("заморож", "קפוא", "frozen")
+FROZEN_WORDS = ("заморож", "морожен", "קפוא", "frozen")
+FROZEN_DAYS = {"Мясо и рыба": 120}
 
 
 UNIT_WORDS = [
@@ -129,7 +130,7 @@ class Pantry:
                     items TEXT, created_at TEXT);
                 """
             )
-            for col in ("amount REAL", "unit TEXT", "size TEXT", "estimated INTEGER DEFAULT 0"):
+            for col in ("amount REAL", "unit TEXT", "size TEXT", "estimated INTEGER DEFAULT 0", "frozen INTEGER DEFAULT 0"):
                 try:
                     conn.execute(f"ALTER TABLE pantry ADD COLUMN {col}")
                 except Exception:  # pylint: disable=broad-except
@@ -139,7 +140,7 @@ class Pantry:
     def _shelf(name, category):
         low = _norm(name)
         if any(w in low for w in FROZEN_WORDS):
-            return 60
+            return FROZEN_DAYS.get(category, 60)
         canon = vocab.canonical(name) or vocab.best_name(name)
         if canon and _norm(canon) in {_norm(k) for k in LONGER}:
             return next(v for k, v in LONGER.items() if _norm(k) == _norm(canon))
@@ -233,6 +234,32 @@ class Pantry:
                     gone.append(it["name"])
         return sorted(set(gone))
 
+    def edit(self, item_id, name=None, amount=None, unit=None, expires=None, frozen=None):
+        """Change a stocked product in place: rename, amount, best-before date, in the freezer or not."""
+        with self.lock, self.db() as conn:
+            row = conn.execute("SELECT * FROM pantry WHERE id=?", (item_id,)).fetchone()
+            if not row:
+                return
+            row = dict(row)
+            fields = {}
+            if name and name.strip() and name.strip() != row["name"]:
+                fields["name"] = name.strip()
+                fields["category"] = vocab.category_of(name.strip())
+            if amount is not None:
+                fields["amount"], fields["estimated"] = amount, 0
+                if unit:
+                    fields["unit"] = unit
+            category = fields.get("category", row["category"])
+            now = datetime.datetime.now()
+            if frozen is not None and bool(frozen) != bool(row.get("frozen")):
+                fields["frozen"] = 1 if frozen else 0
+                days = FROZEN_DAYS.get(category, 60) if frozen else self._shelf(fields.get("name", row["name"]), category)
+                fields["expires_at"] = (now + datetime.timedelta(days=days)).isoformat(timespec="seconds")
+            if expires:
+                fields["expires_at"] = datetime.datetime.fromisoformat(str(expires)[:10] + "T23:59:00").isoformat(timespec="seconds")
+            if fields:
+                conn.execute(f"UPDATE pantry SET {', '.join(k + '=?' for k in fields)} WHERE id=?", list(fields.values()) + [item_id])
+
     def items(self):
         with self.db() as conn:
             rows = [dict(r) for r in conn.execute("SELECT * FROM pantry ORDER BY category, name")]
@@ -243,6 +270,9 @@ class Pantry:
             except (TypeError, ValueError):
                 left = None
             r["days_left"] = left
+            r["expires_date"] = (r.get("expires_at") or "")[:10]
+            if not r.get("frozen") and any(w in _norm(r["name"]) for w in FROZEN_WORDS):
+                r["frozen"] = 1
             r["amount_text"] = fmt_amount(r.get("amount"), r.get("unit")) + (f" × {r['size']}" if r.get("size") else "")
             r["step"] = STEP.get(r.get("unit"), 1)
             # needs a look: amount unknown, or guessed from a typical pack
