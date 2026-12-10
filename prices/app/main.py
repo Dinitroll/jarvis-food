@@ -1,0 +1,660 @@
+"""«Цены» — prices of Osher Ad and Hazi Hinam (Israeli price-transparency law)
+plus manually entered prices (e.g. Mania), served over a small JSON API.
+
+Standard library only, so the add-on image stays tiny on a Raspberry Pi.
+"""
+
+import datetime
+import ftplib
+import gzip
+import html
+import io
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import time
+import traceback
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+DB_PATH = os.path.join(DATA_DIR, "prices.db")
+OPTIONS_PATH = os.path.join(DATA_DIR, "options.json")
+PORT = int(os.environ.get("PORT", "8099"))
+UA = "Mozilla/5.0 (X11; Linux aarch64) JarvisFood/0.1"
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("prices")
+
+CHAIN_NAMES = {"osherad": "Ошер Ад", "hazihinam": "Хаци Хинам"}
+
+DEFAULT_OPTIONS = {
+    "cities": ["ראשון לציון", "חולון"],
+    "osherad_store_ids": [],
+    "hazihinam_store_ids": [],
+    "refresh_hour": 3,
+}
+
+
+def load_options():
+    opts = dict(DEFAULT_OPTIONS)
+    try:
+        with open(OPTIONS_PATH, encoding="utf-8") as fh:
+            opts.update(json.load(fh))
+    except FileNotFoundError:
+        pass
+    return opts
+
+
+# --------------------------------------------------------------------------
+# Database
+# --------------------------------------------------------------------------
+
+_db_lock = threading.Lock()
+
+
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with db() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS stores (
+                chain TEXT, store_id TEXT, name TEXT, city TEXT, address TEXT,
+                selected INTEGER DEFAULT 0, items INTEGER DEFAULT 0,
+                file TEXT, updated TEXT,
+                PRIMARY KEY (chain, store_id));
+            CREATE TABLE IF NOT EXISTS items (
+                chain TEXT, store_id TEXT, code TEXT, name TEXT, manufacturer TEXT,
+                price REAL, unit_price REAL, unit TEXT, qty TEXT, weighted INTEGER,
+                PRIMARY KEY (chain, store_id, code));
+            CREATE INDEX IF NOT EXISTS items_code ON items(code);
+            CREATE TABLE IF NOT EXISTS manual (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, store TEXT, name TEXT,
+                price REAL, unit TEXT, updated TEXT);
+            CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+            """
+        )
+
+
+def meta_get(key, default=None):
+    with db() as conn:
+        row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else default
+
+
+def meta_set(key, value):
+    with _db_lock, db() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (key, json.dumps(value, ensure_ascii=False)),
+        )
+
+
+def now_iso():
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------------------
+# File decoding and XML parsing (chains differ: gzip / zip / utf-16 / case)
+# --------------------------------------------------------------------------
+
+
+def unpack(raw):
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    elif raw[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            raw = zf.read(zf.namelist()[0])
+    return raw
+
+
+def to_text(raw):
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16")
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw[3:].decode("utf-8", errors="replace")
+    head = raw[:200].decode("ascii", "ignore").lower()
+    match = re.search(r"encoding=[\"']([\w-]+)", head)
+    enc = match.group(1) if match else "utf-8"
+    try:
+        return raw.decode(enc, errors="replace")
+    except LookupError:
+        return raw.decode("utf-8", errors="replace")
+
+
+def parse_xml(raw):
+    text = to_text(unpack(raw))
+    text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text)
+    return ET.fromstring(text)
+
+
+def _local(tag):
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def records(root, required):
+    """Yield {lowercased_child_tag: text} for every element that has all
+    the required child tags. Works whatever the nesting and tag case."""
+    for el in root.iter():
+        kids = {}
+        for child in el:
+            kids[_local(child.tag)] = (child.text or "").strip()
+        if all(key in kids for key in required):
+            yield kids
+
+
+def norm_id(value):
+    value = (value or "").strip()
+    return str(int(value)) if value.isdigit() else value
+
+
+def to_float(value):
+    try:
+        return float(str(value).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+
+
+FILE_RE = re.compile(r"(?i)^(pricefull|price|promofull|promo|stores?)(\d{13})-?(\d+)?-?(\d{12})?")
+
+
+def file_info(name):
+    """('pricefull', store_id or None, timestamp str) from a chain file name."""
+    base = os.path.basename(name)
+    match = FILE_RE.match(base)
+    if not match:
+        return None
+    kind = match.group(1).lower()
+    store = match.group(3)
+    stamp = match.group(4) or ""
+    if kind.startswith("store"):
+        kind = "stores"
+        # Stores files often have only a timestamp after the chain id.
+        if store and len(store) == 12 and not stamp:
+            stamp, store = store, None
+    if not stamp:
+        digits = re.findall(r"\d{12}", base)
+        stamp = digits[-1] if digits else ""
+    return kind, (norm_id(store) if store else None), stamp
+
+
+# --------------------------------------------------------------------------
+# Sources
+# --------------------------------------------------------------------------
+
+
+class CerberusSource:
+    """publishedprices.co.il FTP (Osher Ad, Rami Levy, Yohananof, ...)."""
+
+    host = "url.retail.publishedprices.co.il"
+
+    def __init__(self, chain, username, password=""):
+        self.chain = chain
+        self.username = username
+        self.password = password
+
+    def _connect(self):
+        ftp = ftplib.FTP_TLS(self.host, timeout=180)
+        ftp.trust_server_pasv_ipv4_address = True
+        ftp.login(self.username, self.password)
+        return ftp
+
+    def list_files(self):
+        ftp = self._connect()
+        try:
+            names = ftp.nlst()
+        finally:
+            try:
+                ftp.quit()
+            except Exception:  # pylint: disable=broad-except
+                ftp.close()
+        return [{"name": n, "url": None} for n in names]
+
+    def fetch(self, entry):
+        ftp = self._connect()
+        buf = io.BytesIO()
+        try:
+            ftp.retrbinary("RETR " + entry["name"], buf.write)
+        finally:
+            try:
+                ftp.quit()
+            except Exception:  # pylint: disable=broad-except
+                ftp.close()
+        return buf.getvalue()
+
+
+def http_get(url, timeout=120):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _strip_tags(text):
+    return html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+
+
+class HaziHinamSource:
+    """shop.hazi-hinam.co.il/Prices — paged HTML table of files."""
+
+    chain = "hazihinam"
+    base = "https://shop.hazi-hinam.co.il/Prices"
+
+    def _list_type(self, ftype):
+        out = []
+        today = datetime.date.today()
+        for day in (today, today - datetime.timedelta(days=1)):
+            query = urllib.parse.urlencode({"d": day.isoformat(), "t": ftype, "f": "null"})
+            first_url = f"{self.base}?{query}"
+            page = http_get(first_url).decode("utf-8", errors="replace")
+            pages = [int(p) for p in re.findall(r"[?&]p=(\d+)", page)] or [1]
+            total = max(pages)
+            for number in range(1, total + 1):
+                if number > 1:
+                    page = http_get(f"{first_url}&p={number}").decode("utf-8", errors="replace")
+                out.extend(self._parse_rows(page, first_url))
+            if out:
+                break
+        return out
+
+    @staticmethod
+    def _parse_rows(page, page_url):
+        rows = []
+        for row in re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", page):
+            cells = re.findall(r"(?is)<td[^>]*>(.*?)</td>", row)
+            if len(cells) < 6:
+                continue
+            name = _strip_tags(cells[2])
+            href = re.search(r'(?i)href="([^"]+)"', cells[5])
+            if not name or not href:
+                continue
+            rows.append({"name": name, "url": urllib.parse.urljoin(page_url, html.unescape(href.group(1)))})
+        return rows
+
+    def list_files(self):
+        return self._list_type("3") + self._list_type("1")
+
+    def fetch(self, entry):
+        return http_get(entry["url"], timeout=300)
+
+
+SOURCES = {
+    "osherad": lambda: CerberusSource("osherad", "osherad"),
+    "hazihinam": HaziHinamSource,
+}
+
+
+# --------------------------------------------------------------------------
+# Refresh
+# --------------------------------------------------------------------------
+
+_refresh_lock = threading.Lock()
+_state = {"running": False, "step": "", "started": None}
+
+
+def newest(entries, kind, store=None):
+    best = None
+    for entry in entries:
+        info = file_info(entry["name"])
+        if not info or info[0] != kind:
+            continue
+        if store is not None and info[1] != store:
+            continue
+        if best is None or info[2] > best[0]:
+            best = (info[2], entry)
+    return best[1] if best else None
+
+
+def update_stores(chain, root):
+    rows = []
+    for rec in records(root, ["storeid"]):
+        if not ("storename" in rec or "city" in rec or "address" in rec):
+            continue
+        rows.append(
+            (chain, norm_id(rec.get("storeid")), rec.get("storename", ""), rec.get("city", ""), rec.get("address", ""))
+        )
+    with _db_lock, db() as conn:
+        conn.executemany(
+            """INSERT INTO stores(chain, store_id, name, city, address) VALUES (?,?,?,?,?)
+               ON CONFLICT(chain, store_id) DO UPDATE SET
+               name=excluded.name, city=excluded.city, address=excluded.address""",
+            rows,
+        )
+    return len(rows)
+
+
+def select_stores(chain, opts):
+    explicit = [norm_id(s) for s in opts.get(f"{chain}_store_ids") or []]
+    cities = [c.strip() for c in opts.get("cities") or [] if c.strip()]
+    with _db_lock, db() as conn:
+        conn.execute("UPDATE stores SET selected=0 WHERE chain=?", (chain,))
+        stores = conn.execute("SELECT * FROM stores WHERE chain=?", (chain,)).fetchall()
+        chosen = []
+        for store in stores:
+            hay = " ".join([store["city"] or "", store["address"] or "", store["name"] or ""])
+            if explicit:
+                ok = store["store_id"] in explicit
+            else:
+                ok = any(city in hay for city in cities)
+            if ok:
+                chosen.append(store["store_id"])
+        conn.executemany(
+            "UPDATE stores SET selected=1 WHERE chain=? AND store_id=?", [(chain, s) for s in chosen]
+        )
+    return chosen
+
+
+def load_prices(chain, store_id, entry, raw):
+    root = parse_xml(raw)
+    rows = []
+    for rec in records(root, ["itemcode", "itemprice"]):
+        price = to_float(rec.get("itemprice"))
+        if price is None:
+            continue
+        rows.append(
+            (
+                chain,
+                store_id,
+                rec.get("itemcode", ""),
+                rec.get("itemname") or rec.get("itemnm") or "",
+                rec.get("manufacturername") or rec.get("manufacturename") or "",
+                price,
+                to_float(rec.get("unitofmeasureprice")),
+                rec.get("unitofmeasure", ""),
+                rec.get("quantity", ""),
+                1 if rec.get("bisweighted", "0") in ("1", "true", "True") else 0,
+            )
+        )
+    with _db_lock, db() as conn:
+        conn.execute("DELETE FROM items WHERE chain=? AND store_id=?", (chain, store_id))
+        conn.executemany("INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+        conn.execute(
+            "UPDATE stores SET items=?, file=?, updated=? WHERE chain=? AND store_id=?",
+            (len(rows), entry["name"], now_iso(), chain, store_id),
+        )
+    return len(rows)
+
+
+def refresh_chain(chain, opts, report):
+    _state["step"] = f"{chain}: список файлов"
+    source = SOURCES[chain]()
+    entries = source.list_files()
+    report["files_listed"] = len(entries)
+
+    stores_entry = newest(entries, "stores")
+    if stores_entry:
+        _state["step"] = f"{chain}: магазины"
+        report["stores_file"] = stores_entry["name"]
+        report["stores_found"] = update_stores(chain, parse_xml(source.fetch(stores_entry)))
+    else:
+        report["warning"] = "файл магазинов не найден"
+
+    chosen = select_stores(chain, opts)
+    report["selected"] = chosen
+    if not chosen:
+        report["warning"] = (
+            "ни один магазин не подошёл под города; смотри /api/stores?all=1 "
+            "и укажи номера магазинов в настройках приложения"
+        )
+    for store_id in chosen:
+        entry = newest(entries, "pricefull", store_id)
+        if not entry:
+            report.setdefault("missing_price_files", []).append(store_id)
+            continue
+        _state["step"] = f"{chain}: магазин {store_id}"
+        count = load_prices(chain, store_id, entry, source.fetch(entry))
+        report.setdefault("loaded", {})[store_id] = count
+        log.info("%s store %s: %d items from %s", chain, store_id, count, entry["name"])
+
+
+def refresh():
+    if not _refresh_lock.acquire(blocking=False):
+        return False
+    _state.update(running=True, started=now_iso(), step="")
+    try:
+        opts = load_options()
+        result = {}
+        for chain in SOURCES:
+            report = {}
+            try:
+                refresh_chain(chain, opts, report)
+            except Exception as exc:  # pylint: disable=broad-except
+                log.error("%s failed: %s", chain, exc)
+                report["error"] = f"{type(exc).__name__}: {exc}"
+                report["trace"] = traceback.format_exc()[-1500:]
+            result[chain] = report
+        meta_set("last_refresh", {"finished": now_iso(), "chains": result})
+        if all("error" not in r for r in result.values()):
+            meta_set("last_ok", now_iso())
+    finally:
+        _state.update(running=False, step="")
+        _refresh_lock.release()
+    return True
+
+
+def scheduler():
+    time.sleep(5)
+    while True:
+        try:
+            opts = load_options()
+            last = meta_get("last_refresh", {}) or {}
+            last_ok = meta_get("last_ok")
+            finished = last.get("finished")
+            now = datetime.datetime.now()
+            due = finished is None
+            if finished:
+                age = now - datetime.datetime.fromisoformat(finished)
+                if now.hour == int(opts.get("refresh_hour", 3)) and age > datetime.timedelta(hours=12):
+                    due = True
+                if last_ok is None and age > datetime.timedelta(hours=2):
+                    due = True  # retry failed first loads every 2 hours
+                if age > datetime.timedelta(hours=30):
+                    due = True
+            if due:
+                log.info("Starting price refresh")
+                refresh()
+                log.info("Price refresh done")
+        except Exception:  # pylint: disable=broad-except
+            log.exception("scheduler error")
+        time.sleep(600)
+
+
+# --------------------------------------------------------------------------
+# Queries
+# --------------------------------------------------------------------------
+
+
+def search(query, limit=15):
+    words = [w for w in re.split(r"\s+", query.strip()) if w]
+    if not words:
+        return []
+    cond = " AND ".join(["i.name LIKE ?"] * len(words))
+    params = [f"%{w}%" for w in words]
+    with db() as conn:
+        rows = conn.execute(
+            f"""SELECT i.*, s.name AS store_name, s.city AS store_city
+                FROM items i JOIN stores s ON s.chain=i.chain AND s.store_id=i.store_id
+                WHERE s.selected=1 AND {cond}
+                ORDER BY i.price LIMIT 2000""",
+            params,
+        ).fetchall()
+        manual = conn.execute(
+            f"SELECT * FROM manual WHERE {' AND '.join(['name LIKE ?'] * len(words))}",
+            params,
+        ).fetchall()
+
+    products = {}
+    for row in rows:
+        prod = products.setdefault(
+            row["code"],
+            {
+                "code": row["code"],
+                "name": row["name"],
+                "manufacturer": row["manufacturer"],
+                "quantity": row["qty"],
+                "unit": row["unit"],
+                "weighted": bool(row["weighted"]),
+                "offers": [],
+            },
+        )
+        for key, col in (("manufacturer", "manufacturer"), ("quantity", "qty"), ("unit", "unit")):
+            if not prod[key] and row[col]:
+                prod[key] = row[col]
+        prod["offers"].append(
+            {
+                "chain": CHAIN_NAMES.get(row["chain"], row["chain"]),
+                "store": row["store_name"],
+                "price": row["price"],
+                "unit_price": row["unit_price"],
+            }
+        )
+    result = list(products.values())
+    for prod in result:
+        prod["offers"].sort(key=lambda o: o["price"])
+        prod["best_price"] = prod["offers"][0]["price"]
+    for row in manual:
+        result.append(
+            {
+                "code": f"manual-{row['id']}",
+                "name": row["name"],
+                "unit": row["unit"],
+                "manual": True,
+                "best_price": row["price"],
+                "offers": [{"chain": row["store"], "store": row["store"], "price": row["price"], "updated": row["updated"]}],
+            }
+        )
+    result.sort(key=lambda p: p["best_price"])
+    return result[:limit]
+
+
+def status():
+    with db() as conn:
+        stores = [dict(r) for r in conn.execute("SELECT * FROM stores WHERE selected=1 ORDER BY chain, store_id")]
+        total = conn.execute("SELECT COUNT(*) AS n FROM items").fetchone()["n"]
+        manual = conn.execute("SELECT COUNT(*) AS n FROM manual").fetchone()["n"]
+    return {
+        "running": _state["running"],
+        "step": _state["step"],
+        "items_total": total,
+        "manual_prices": manual,
+        "selected_stores": stores,
+        "last_ok": meta_get("last_ok"),
+        "last_refresh": meta_get("last_refresh"),
+        "options": load_options(),
+    }
+
+
+# --------------------------------------------------------------------------
+# HTTP API
+# --------------------------------------------------------------------------
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "JarvisFoodPrices/0.1"
+
+    def log_message(self, fmt, *args):  # quieter logs
+        log.debug(fmt, *args)
+
+    def _send(self, code, payload):
+        body = json.dumps(payload, ensure_ascii=False, indent=1).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except ValueError:
+            return {}
+
+    def do_GET(self):  # noqa: N802
+        url = urllib.parse.urlparse(self.path)
+        qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        try:
+            if url.path in ("/", "/api/status"):
+                return self._send(200, status())
+            if url.path == "/api/search":
+                return self._send(200, search(qs.get("q", ""), int(qs.get("limit", 15))))
+            if url.path == "/api/stores":
+                with db() as conn:
+                    sql = "SELECT * FROM stores" + ("" if qs.get("all") else " WHERE selected=1")
+                    return self._send(200, [dict(r) for r in conn.execute(sql + " ORDER BY chain, city, store_id")])
+            if url.path == "/api/manual":
+                with db() as conn:
+                    return self._send(200, [dict(r) for r in conn.execute("SELECT * FROM manual ORDER BY store, name")])
+            return self._send(404, {"error": "not found"})
+        except Exception as exc:  # pylint: disable=broad-except
+            log.exception("GET %s", self.path)
+            return self._send(500, {"error": str(exc)})
+
+    def do_POST(self):  # noqa: N802
+        url = urllib.parse.urlparse(self.path)
+        data = self._body()
+        try:
+            if url.path == "/api/refresh":
+                if _state["running"]:
+                    return self._send(202, {"started": False, "message": "уже обновляется"})
+                threading.Thread(target=refresh, daemon=True).start()
+                return self._send(202, {"started": True})
+            if url.path == "/api/manual":
+                name = (data.get("name") or "").strip()
+                price = to_float(data.get("price"))
+                store = (data.get("store") or "Мания").strip()
+                if not name or price is None:
+                    return self._send(400, {"error": "нужны name и price"})
+                unit = (data.get("unit") or "кг").strip()
+                with _db_lock, db() as conn:
+                    existing = conn.execute(
+                        "SELECT id FROM manual WHERE store=? AND name=?", (store, name)
+                    ).fetchone()
+                    if existing:
+                        conn.execute(
+                            "UPDATE manual SET price=?, unit=?, updated=? WHERE id=?",
+                            (price, unit, now_iso(), existing["id"]),
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO manual(store, name, price, unit, updated) VALUES (?,?,?,?,?)",
+                            (store, name, price, unit, now_iso()),
+                        )
+                return self._send(200, {"ok": True, "store": store, "name": name, "price": price, "unit": unit})
+            return self._send(404, {"error": "not found"})
+        except Exception as exc:  # pylint: disable=broad-except
+            log.exception("POST %s", self.path)
+            return self._send(500, {"error": str(exc)})
+
+    def do_DELETE(self):  # noqa: N802
+        url = urllib.parse.urlparse(self.path)
+        qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if url.path == "/api/manual" and qs.get("id"):
+            with _db_lock, db() as conn:
+                conn.execute("DELETE FROM manual WHERE id=?", (qs["id"],))
+            return self._send(200, {"ok": True})
+        return self._send(404, {"error": "not found"})
+
+
+def main():
+    init_db()
+    threading.Thread(target=scheduler, daemon=True).start()
+    log.info("Prices API on port %d", PORT)
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

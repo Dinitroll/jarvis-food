@@ -1,0 +1,27 @@
+name: "Цены"
+version: "0.1.0"
+slug: prices
+description: "Цены Ошер Ад и Хаци Хинам по закону о прозрачности цен + ручные цены (Мания)"
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+ports:
+  8099/tcp: null
+options:
+  cities:
+    - "ראשון לציון"
+    - "חולון"
+  osherad_store_ids: []
+  hazihinam_store_ids: []
+  refresh_hour: 3
+schema:
+  cities:
+    - str
+  osherad_store_ids:
+    - str
+  hazihinam_store_ids:
+    - str
+  refresh_hour: int(0,23)
