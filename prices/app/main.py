@@ -1277,6 +1277,38 @@ def plan_rebuild_list():
     return plan_approve_menu()
 
 
+def plan_custom(n, meal, name):
+    """Put a dish the user typed into the menu now; write its recipe in the background if there is none."""
+    plan = get_plan()
+    n, meal = PLANNER.source_slot(plan, n, meal)
+    existing = next((r for r in BOOK.all() if r["name"].strip().lower() == name.strip().lower()), None)
+    if existing:
+        return plan_swap(n, meal, existing["id"])
+    pid = "pending:" + name
+    plan["days"][n]["meals"][meal] = {"id": pid, "name": name, "cook": True, "pending": True, "note": "Джарвис пишет рецепт…"}
+    save_plan(plan)
+
+    def worker():
+        try:
+            recipe = generate_recipe(name)
+            rid, note = recipe["id"], None
+        except Exception as exc:  # pylint: disable=broad-except
+            log.warning("custom dish %s: %s", name, exc)
+            rid, note = None, "рецепт не получился — выбери вручную"
+        current = get_plan()
+        for day in current.get("days", []):
+            for m2, slot in day["meals"].items():
+                if slot and slot.get("id") == pid:
+                    if rid:
+                        day["meals"][m2] = {"id": rid, "name": recipe["name"], "minutes": recipe.get("minutes"), "cook": True}
+                    else:
+                        slot.update(pending=False, note=note)
+        PLANNER.price(current, get_settings())
+        save_plan(current)
+    threading.Thread(target=worker, daemon=True).start()
+    return plan
+
+
 def plan_today():
     plan = get_plan()
     if not plan:
@@ -1379,7 +1411,8 @@ def generate_recipe(name):
     """Ask Home Assistant's AI Task (Claude) to write a recipe in our format and save it."""
     need_ha()
     settings = get_settings()
-    instructions = f"""Напиши домашний рецепт блюда «{name}» для семьи в Израиле: {settings.get('adults', 2)} взрослых и {settings.get('kids', 0)} детей.
+    instructions = f"""Напиши домашний рецепт блюда «{name}» — именно его, в самом обычном домашнем варианте, без добавок,
+которых нет в названии; в поле name верни «{name}». Для семьи в Израиле: {settings.get('adults', 2)} взрослых и {settings.get('kids', 0)} детей.
 Кашрут не нужен. Продукты — из обычного израильского супермаркета (Ошер Ад, Хаци Хинам). Техника на кухне: {', '.join(settings.get('equipment') or ['плита'])}.
 Ответь ТОЛЬКО JSON-объектом без пояснений и без ```:
 {{"name": "название по-русски", "photo_q": "название блюда по-английски для поиска фото", "tags": ["суп" | "второе" | "завтрак" | "салат" | "выпечка"],
@@ -1799,6 +1832,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(200, save_plan(plan))
                     if act == "swap":
                         return self._send(200, plan_swap(int(data["n"]), data["meal"], data.get("id")))
+                    if act == "custom":
+                        name = (data.get("name") or "").strip()
+                        if not name:
+                            return self._send(400, {"error": "нужно название"})
+                        return self._send(200, plan_custom(int(data["n"]), data["meal"], name))
                     if act == "clear":
                         plan = get_plan()
                         n, meal = PLANNER.source_slot(plan, int(data["n"]), data["meal"])

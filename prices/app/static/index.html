@@ -1059,7 +1059,7 @@ async function loadMenu() {
         if (!s) return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span><span class="mn muted">— не готовим</span>
           ${p.status !== "done" ? `<button class="xbtn" onclick="chooseDish(${n}, '${m}')" aria-label="Выбрать блюдо">☰</button>` : ""}</div>`;
         return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span>
-          <span class="mn" onclick="openRecipe('${esc(s.id)}')">${esc(s.name)}${s.note ? ` <span class="muted">· ${esc(s.note)}</span>` : ""}${s.cook ? "" : ""}</span>
+          <span class="mn" onclick="${s.pending || String(s.id).startsWith("pending:") ? "" : `openRecipe('${esc(s.id)}')`}">${esc(s.name)}${s.note ? ` <span class="muted">· ${esc(s.note)}</span>` : ""}${s.cook ? "" : ""}</span>
           <span class="mc">${s.cook ? (s.minutes ? s.minutes + " мин" : "") + (s.cost ? " · " + money(s.cost) : "") : "готово"}</span>
           ${p.status !== "done" ? `<button class="xbtn" onclick="chooseDish(${n}, '${m}')" aria-label="Выбрать из списка">☰</button><button class="xbtn" onclick="swapDish(${n}, '${m}')" aria-label="Заменить">↻</button>` : ""}</div>`;
       }).join("") + "</div>";
@@ -1069,6 +1069,8 @@ async function loadMenu() {
     <div class="row" style="margin-top:8px"><button class="btn" onclick="rebuildList(this)">Пересобрать список</button><button class="btn" onclick="startPlan()">Новое меню</button></div></div>`;
   html += `<div id="dishpick"></div>`;
   $("menubox").innerHTML = html;
+  clearTimeout(menuPoll);
+  if (p.days.some((d) => Object.values(d.meals).some((x) => x && x.pending)) && $("menu").classList.contains("on")) menuPoll = setTimeout(loadMenu, 5000);
 }
 window.rebuildList = async (b) => {
   b.disabled = true; b.textContent = "Пересобираю…";
@@ -1090,9 +1092,12 @@ window.chooseDish = async (n, meal) => {
   const render = (q) => {
     const qq = norm(q);
     const list = alts.filter((a) => !qq || norm(a.name).includes(qq));
-    $("altlist").innerHTML = list.map((a) => `<div class="pitem" style="cursor:pointer" onclick="pickDish(${n}, '${meal}', '${esc(a.id)}')">
+    const exact = list.some((a) => norm(a.name) === qq);
+    $("altlist").innerHTML = (q.trim().length >= 3 && !exact ? `<div class="pitem" style="cursor:pointer;color:var(--accent)" onclick="customDish(${n}, '${meal}')">
+        <span>✨ Добавить «${esc(q.trim())}»</span><span class="muted">рецепт напишет Джарвис</span></div>` : "") +
+      list.map((a) => `<div class="pitem" style="cursor:pointer" onclick="pickDish(${n}, '${meal}', '${esc(a.id)}')">
       <span>${esc(a.name)}${a.fits ? "" : ' <span class="muted">· обычно не на ' + MEALS_RU[meal].toLowerCase() + "</span>"}</span>
-      <span class="muted">${a.minutes} мин · ${money(a.cost)}</span></div>`).join("") || '<div class="muted">Не нашлось — создай рецепт во вкладке «Рецепты»</div>';
+      <span class="muted">${a.minutes} мин · ${money(a.cost)}</span></div>`).join("");
   };
   $("sheettext").innerHTML = `<div style="font-weight:600;margin-bottom:8px">${esc(PLAN.days[n].label)}, ${MEALS_RU[meal].toLowerCase()}</div>
     <input id="altq" placeholder="🔍 Поиск по рецептам" autocomplete="off" style="margin-bottom:8px">
@@ -1103,6 +1108,14 @@ window.chooseDish = async (n, meal) => {
   render("");
   $("altq").oninput = () => render($("altq").value);
 };
+window.customDish = async (n, meal) => {
+  const name = $("altq").value.trim(); if (!name) return;
+  closeSheet();
+  await api("api/plan", {method: "POST", body: JSON.stringify({action: "custom", n, meal, name: name.charAt(0).toUpperCase() + name.slice(1)})});
+  toast("Добавлено. Джарвис пишет рецепт — 20–40 сек");
+  loadMenu();
+};
+let menuPoll = null;
 window.clearDish = async (n, meal) => {
   closeSheet();
   await api("api/plan", {method: "POST", body: JSON.stringify({action: "clear", n, meal})});
