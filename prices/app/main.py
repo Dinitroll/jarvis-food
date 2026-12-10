@@ -849,6 +849,42 @@ def shopping_items():
 _hint_cache = {"key": None, "hints": {}}
 
 
+def shopping_repack():
+    """Turn 'Сливки — 300 мл' on the list into whole packs: 'Сливки — 2 × 250 мл'."""
+    from pantry import parse_amount, fmt_amount  # pylint: disable=import-outside-toplevel
+    import math  # pylint: disable=import-outside-toplevel
+    notes = meta_get("item_desc", {}) or {}
+    changed = []
+    for it in shopping_items():
+        if it.get("status") == "completed" or " — " not in it["summary"]:
+            continue
+        title, amount_text = it["summary"].split(" — ", 1)
+        if "×" in amount_text:
+            continue
+        _n, amount, unit = parse_amount(f"{title} {amount_text}")
+        if amount is None or unit not in ("кг", "л", "шт"):
+            continue
+        he = (notes.get(it["summary"]) or {}).get("he") if isinstance(notes.get(it["summary"]), dict) else None
+        mine = learned_packs().get(title.strip().lower()) or learned_packs().get((vocab.canonical(title) or "").lower())
+        packed = None
+        if mine:
+            n = max(1, math.ceil(amount / mine["size"] - 0.05)) if mine["unit"] == unit or {mine["unit"], unit} == {"кг", "л"} else 0
+            if n:
+                label = fmt_amount(mine["size"], mine["unit"])
+                packed = {"text": label if n == 1 else f"{n} × {label}"}
+        if not packed:
+            packed = PLANNER.round_to_packs(amount, unit, he or vocab.lookup(title) or "")
+        if not packed or packed["text"] == amount_text:
+            continue
+        new = f"{title} — {packed['text']}"
+        HA.call_service("todo", "update_item", {"item": it["uid"], "rename": new}, {"entity_id": SHOP_ENTITY})
+        if it["summary"] in notes:
+            notes[new] = notes.pop(it["summary"])
+        changed.append(f"{it['summary']} → {packed['text']}")
+    meta_set("item_desc", notes)
+    return changed
+
+
 def live_hint(name, he=None, group=None):
     """Cheapest place to buy now, among the stores that are switched on (and own stores)."""
     key = (meta_get("last_ok"), tuple(enabled_chains()), manual_version())
@@ -1945,6 +1981,8 @@ class Handler(BaseHTTPRequestHandler):
                                     {"entity_id": SHOP_ENTITY})
                 if data.get("remove"):
                     HA.call_service("todo", "remove_item", {"item": data["remove"]}, {"entity_id": SHOP_ENTITY})
+                if data.get("repack"):
+                    return self._send(200, {"repacked": shopping_repack()})
                 if data.get("remove_all"):
                     uids = [i["uid"] for i in shopping_items()]
                     if uids:
