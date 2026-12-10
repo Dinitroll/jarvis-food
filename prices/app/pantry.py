@@ -50,8 +50,19 @@ def parse_amount(text):
     return name or text, round(number * factor, 3), unit
 
 
-def to_unit(amount, unit, target):
+# average weight of one piece, to buy and count vegetables by the kilo
+AVG_KG = {"картошка": 0.2, "лук": 0.15, "морковь": 0.15, "свёкла": 0.3, "помидоры": 0.15, "огурцы": 0.12,
+          "перец": 0.2, "кабачок": 0.3, "капуста": 1.5, "фрукты": 0.2, "лимон": 0.12, "чеснок": 0.05}
+
+
+def to_unit(amount, unit, target, group=None):
     """Convert a recipe amount to the pantry unit; None when not comparable."""
+    if target == "кг" and group in AVG_KG and (unit or "").strip().lower() in ("шт", "кочан", "головка", "зубчика"):
+        try:
+            per = AVG_KG[group] if (unit or "").strip().lower() != "зубчика" else 0.005
+            return float(amount) * per
+        except (TypeError, ValueError):
+            return None
     if amount is None:
         return None
     try:
@@ -61,7 +72,11 @@ def to_unit(amount, unit, target):
     unit = (unit or "").strip().lower()
     table = {"кг": ("кг", 1), "г": ("кг", 0.001), "л": ("л", 1), "мл": ("л", 0.001), "шт": ("шт", 1),
              "зубчика": ("шт", 0.1), "головка": ("шт", 1), "пучок": ("шт", 1), "пучка": ("шт", 1),
-             "кочан": ("шт", 1), "банка": ("шт", 1), "ломтика": ("шт", 0.1), "ломтиков": ("шт", 0.1)}
+             "кочан": ("шт", 1), "банка": ("шт", 1), "ломтика": ("шт", 0.1), "ломтиков": ("шт", 0.1),
+             "ст. л.": ("кг", 0.015), "ч. л.": ("кг", 0.005), "стакан": ("кг", 0.2)}
+    if unit in ("ст. л.", "ч. л.", "стакан") and target == "л":
+        base = ("л", table[unit][1])
+        return amount * base[1]
     base = table.get(unit)
     if not base or base[0] != target:
         return None
@@ -231,7 +246,7 @@ class Pantry:
                     self.remove(it["id"])
                     log.append(it["name"])
                 else:
-                    used = to_unit(ing.get("qty"), ing.get("unit"), it.get("unit"))
+                    used = to_unit(ing.get("qty"), ing.get("unit"), it.get("unit"), ing.get("group"))
                     if used is None:
                         continue
                     left = round(it["amount"] - used * portions_factor, 3)

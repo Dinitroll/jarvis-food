@@ -113,6 +113,16 @@
   .ritem { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
   .ritem input[type=text] { flex: 1; padding: 6px 8px; }
   .ritem input[type=checkbox] { width: 20px; height: 20px; flex: none; }
+  .planbar { background: var(--accent-bg); color: var(--accent); border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
+  .planbar b { color: var(--text); }
+  .mday { margin-bottom: 10px; }
+  .mday .dh { font-weight: 600; margin-bottom: 4px; }
+  .mrow { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .mrow:first-of-type { border-top: 0; }
+  .mrow .ml { width: 64px; flex: none; font-size: 12px; color: var(--muted); }
+  .mrow .mn { flex: 1; cursor: pointer; }
+  .mrow .mc { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .approve { position: sticky; bottom: 10px; width: 100%; padding: 14px; font-size: 16px; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
   .qhead { font-weight: 600; margin: 4px 0 2px; }
   .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
 </style>
@@ -131,6 +141,7 @@
   </nav>
 </header>
 <main>
+<div id="planbar" class="planbar" style="display:none"></div>
 
 <section id="recipes" class="on">
   <div id="rlist">
@@ -195,6 +206,7 @@
   <button class="btn primary" style="width:100%;margin-bottom:12px" id="pcook">🍳 Что приготовить из того, что есть</button>
   <div id="psuggest"></div>
   <div class="card" id="plist"><div class="empty">Загружаю…</div></div>
+  <div id="pappr"></div>
   <div class="muted">Свежее «уходит» само: зелень и овощи ~неделя, мясо 3 дня, молочное ~10 дней, крупы и консервы месяцами. Кнопка «Приготовили» в рецепте списывает продукты. Джарвису можно сказать: «молоко закончилось».</div>
 </section>
 
@@ -261,6 +273,9 @@
     <div class="set"><label>Готовим сразу на 2 дня</label><input type="checkbox" class="switch" id="s_cook_for_two_days"></div>
     <div class="set"><label>Обед — остатки вчерашнего ужина</label><input type="checkbox" class="switch" id="s_lunch_from_leftovers"></div>
     <div class="set"><label>Мясо брать в Мании, если дешевле</label><input type="checkbox" class="switch" id="s_use_mania_for_meat"></div>
+    <div class="set"><label>Составлять меню и список заранее</label><input type="checkbox" class="switch" id="s_plan_auto"></div>
+    <div class="set"><label>За сколько дней до закупки</label><select id="s_plan_days_before"><option value="1">накануне</option><option value="2">за 2 дня</option><option value="0">в тот же день</option></select></div>
+    <div class="set"><label>Во сколько напомнить</label><select id="s_plan_hour"></select></div>
   </div>
   <div class="card">
     <div style="font-weight:600;margin-bottom:8px">Приёмы пищи по дням</div>
@@ -286,9 +301,7 @@
 </section>
 
 <section id="menu">
-  <div class="card empty">
-    Меню на неделю появится здесь на следующем шаге: рецепты, подбор под бюджет и список покупок по магазинам.
-  </div>
+  <div id="menubox"><div class="empty">Загружаю…</div></div>
 </section>
 
 </main>
@@ -318,6 +331,7 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   if (b.dataset.tab === "settings") loadSettings();
   if (b.dataset.tab === "shopping") loadShopping();
   if (b.dataset.tab === "home") loadPantry();
+  if (b.dataset.tab === "menu") loadMenu();
   if (b.dataset.tab === "recipes") showList();
 });
 
@@ -510,6 +524,7 @@ $("mform").onsubmit = async (e) => {
 // ---------- settings ----------
 let S = null, saveTimer = null;
 DAY_FULL.forEach((d, i) => $("s_shopping_day").insertAdjacentHTML("beforeend", `<option value="${i}">${d}</option>`));
+for (let h = 7; h <= 22; h++) $("s_plan_hour").insertAdjacentHTML("beforeend", `<option value="${h}">${h}:00</option>`);
 
 async function loadSettings() {
   S = await api("api/settings");
@@ -541,7 +556,7 @@ document.querySelectorAll("form[data-list]").forEach((f) => f.onsubmit = (e) => 
 });
 document.querySelectorAll("[id^=s_]").forEach((el) => el.onchange = () => {
   const k = el.id.slice(2);
-  S[k] = el.type === "checkbox" ? el.checked : (el.type === "number" || k === "shopping_day" ? Number(el.value) : el.value);
+  S[k] = el.type === "checkbox" ? el.checked : (el.type === "number" || ["shopping_day", "plan_days_before", "plan_hour"].includes(k) ? Number(el.value) : el.value);
   save();
 });
 $("days").onchange = (e) => {
@@ -964,6 +979,96 @@ window.saveReceipt = async () => {
   toast(`Сохранено ✓ В «Дома»: ${r.pantry.length}` + (r.ticked.length ? `, отмечено в списке: ${r.ticked.length}` : "") + (r.mania_prices.length ? `, цены Мании: ${r.mania_prices.length}` : ""));
   loadShopping();
 };
+
+// ---------- weekly plan ----------
+let PLAN = null;
+const MEALS_RU = {breakfast: "Завтрак", lunch: "Обед", dinner: "Ужин"};
+async function loadPlan() {
+  try { PLAN = await api("api/plan"); } catch (e) { PLAN = null; }
+  const bar = $("planbar");
+  if (PLAN && PLAN.status && PLAN.status !== "done") {
+    const shop = new Date(PLAN.shop_day + "T12:00").toLocaleDateString("ru-RU", {weekday: "long", day: "numeric", month: "long"});
+    bar.style.display = "";
+    bar.innerHTML = PLAN.status === "pantry"
+      ? `🛒 Готовлю закупку на <b>${esc(shop)}</b>. Шаг 1 из 2: проверь, что есть дома → <a href="#" onclick="goTab('home');return false">Дома</a>`
+      : `🛒 Закупка на <b>${esc(shop)}</b>. Шаг 2 из 2: проверь меню → <a href="#" onclick="goTab('menu');return false">Меню</a>`;
+  } else bar.style.display = "none";
+  $("pappr").innerHTML = PLAN && PLAN.status === "pantry"
+    ? `<button class="btn primary approve" onclick="approvePantry()">✓ Утвердить кладовую → к меню</button>` : "";
+  return PLAN;
+}
+window.approvePantry = async () => {
+  PLAN = await api("api/plan", {method: "POST", body: JSON.stringify({action: "approve_pantry"})});
+  toast("Кладовая утверждена"); await loadPlan(); goTab("menu");
+};
+async function loadMenu() {
+  await loadPlan();
+  const p = PLAN;
+  if (!p || !p.days) {
+    $("menubox").innerHTML = `<div class="card empty">Меню на неделю ещё не составлено.<br><br>
+      <button class="btn primary" onclick="startPlan()">Составить меню сейчас</button>
+      <div class="muted" style="margin-top:8px">Обычно оно составляется само — накануне закупки придёт уведомление.</div></div>`;
+    return;
+  }
+  const over = p.budget && p.total > p.budget;
+  let html = `<div class="card"><div class="muted">Меню с ${esc(p.days[0].label)} по ${esc(p.days[p.days.length - 1].label)} · закупка ${new Date(p.shop_day + "T12:00").toLocaleDateString("ru-RU", {weekday: "short", day: "numeric", month: "short"})}</div>
+    <div style="font-size:20px;font-weight:600">≈ ${money(p.total)} <span class="muted" style="font-size:14px;font-weight:400">из ${money(p.budget)}</span></div>
+    <div class="bar"><div style="width:${p.budget ? Math.min(100, Math.round(p.total / p.budget * 100)) : 0}%;${over ? "background:var(--danger)" : ""}"></div></div>
+    <div class="muted" style="margin-top:6px">Оценка всего меню по ценам твоих магазинов (то, что уже есть дома, в список не попадёт). ↻ — заменить блюдо, нажми на блюдо — выбрать из списка.</div></div>`;
+  p.days.forEach((d, n) => {
+    html += `<div class="card mday"><div class="dh">${esc(d.label)}</div>` +
+      ["breakfast", "lunch", "dinner"].filter((m) => m in d.meals).map((m) => {
+        const s = d.meals[m];
+        if (!s) return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span><span class="mn muted">—</span></div>`;
+        return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span>
+          <span class="mn" onclick="chooseDish(${n}, '${m}')">${esc(s.name)}${s.note ? ` <span class="muted">· ${esc(s.note)}</span>` : ""}${s.cook ? "" : ""}</span>
+          <span class="mc">${s.cook ? (s.minutes ? s.minutes + " мин" : "") + (s.cost ? " · " + money(s.cost) : "") : "готово"}</span>
+          ${p.status !== "done" ? `<button class="xbtn" onclick="swapDish(${n}, '${m}')" aria-label="Заменить">↻</button>` : ""}</div>`;
+      }).join("") + "</div>";
+  });
+  if (p.status === "menu" || p.status === "pantry") html += `<button class="btn primary approve" onclick="approveMenu(this)">✓ Утвердить меню → составить список покупок</button>`;
+  if (p.status === "done") html += `<div class="card">✓ Меню утверждено, список покупок готов (${(p.list || []).length} продуктов). <a href="#" onclick="goTab('shopping');return false">Открыть покупки</a>
+    <div class="row" style="margin-top:8px"><button class="btn" onclick="startPlan()">Составить заново</button></div></div>`;
+  html += `<div id="dishpick"></div>`;
+  $("menubox").innerHTML = html;
+}
+window.startPlan = async () => {
+  $("menubox").innerHTML = '<div class="empty">Составляю меню… (считаю цены, это до минуты)</div>';
+  await api("api/plan", {method: "POST", body: JSON.stringify({action: "start"})});
+  loadMenu();
+};
+window.swapDish = async (n, meal) => {
+  await api("api/plan", {method: "POST", body: JSON.stringify({action: "swap", n, meal})});
+  loadMenu();
+};
+window.chooseDish = async (n, meal) => {
+  if (PLAN.status === "done") return;
+  const alts = await api(`api/plan/alternatives?n=${n}&meal=${meal}`);
+  $("dishpick").innerHTML = "";
+  $("sheettext").innerHTML = `<div style="font-weight:600;margin-bottom:8px">Выбери блюдо: ${esc(PLAN.days[n].label)}, ${MEALS_RU[meal].toLowerCase()}</div>` +
+    `<div style="max-height:55vh;overflow:auto">` + alts.map((a) => `<div class="pitem" style="cursor:pointer" onclick="pickDish(${n}, '${meal}', '${esc(a.id)}')"><span>${esc(a.name)}</span><span class="muted">${a.minutes} мин · ${money(a.cost)}</span></div>`).join("") + "</div>";
+  $("sheetok").style.display = "none";
+  $("sheet").style.display = "flex";
+};
+window.pickDish = async (n, meal, id) => {
+  closeSheet(); $("sheetok").style.display = "";
+  await api("api/plan", {method: "POST", body: JSON.stringify({action: "swap", n, meal, id})});
+  loadMenu();
+};
+const _closeSheet = window.closeSheet;
+window.closeSheet = () => { $("sheetok").style.display = ""; _closeSheet(); };
+window.approveMenu = async (b) => { b.disabled = true; b.textContent = "Составляю список…";
+  try {
+    const r = await api("api/plan", {method: "POST", body: JSON.stringify({action: "approve_menu"})});
+    toast(`Список готов: ${r.added.length} продуктов ✓`);
+    await loadMenu(); goTab("shopping");
+  } catch (e) { b.disabled = false; b.textContent = "✓ Утвердить меню → составить список покупок"; toast("Ошибка: " + e.message); }
+};
+(async () => {
+  const p = await loadPlan();
+  if (p && p.status === "pantry") goTab("home");
+  else if (p && p.status === "menu") goTab("menu");
+})();
 loadRecipes();
 loadStatus();
 </script>

@@ -29,6 +29,9 @@ from recipes import RecipeBook
 import vocab
 import sources
 from pantry import Pantry
+from planner import Planner, menu_start, MEAL_NAMES
+import random
+import socket
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "prices.db")
@@ -672,6 +675,10 @@ DEFAULT_SETTINGS = {
     "dislikes": [],
     "equipment": ["плита", "духовка"],
     "use_mania_for_meat": True,
+    "plan_auto": True,
+    "plan_days_before": 1,
+    "plan_hour": 19,
+    "notify_targets": [],
 }
 
 
@@ -785,6 +792,7 @@ def manual_set(name, price, unit="кг", store="Мания"):
 BOOK = None
 HA = None
 PANTRY = None
+PLANNER = None
 MEDIA_DIR = os.environ.get("MEDIA_DIR", "/media")
 SHOP_ENTITY = os.environ.get("SHOP_ENTITY", "todo.shopping_list")
 STAPLES = {"соль", "масло", "специи", "сахар", "сода"}
@@ -1066,6 +1074,143 @@ def parse_ai_json(raw):
     return json.loads(match.group(0))
 
 
+
+# --------------------------------------------------------------------------
+# Weekly plan: pantry check -> menu -> shopping list
+# --------------------------------------------------------------------------
+
+MEAT_GROUPS_SHOP = {"говядина", "курица", "фарш"}
+
+
+def ingress_url():
+    slug = os.environ.get("APP_SLUG") or socket.gethostname().replace("-", "_", 1)
+    return f"/hassio/ingress/{slug}"
+
+
+def notify(message, title="Джарвис"):
+    if HA is None:
+        return []
+    targets = get_settings().get("notify_targets") or []
+    if not targets:
+        try:
+            services = HA.request({"type": "get_services"}).get("notify", {})
+            targets = [s for s in services if s.startswith("mobile_app_")]
+        except Exception:  # pylint: disable=broad-except
+            targets = []
+    sent = []
+    for target in targets:
+        try:
+            HA.call_service("notify", target, {"title": title, "message": message,
+                                               "data": {"url": ingress_url(), "clickAction": ingress_url()}})
+            sent.append(target)
+        except Exception as exc:  # pylint: disable=broad-except
+            log.warning("notify %s failed: %s", target, exc)
+    return sent
+
+
+def get_plan():
+    return meta_get("plan")
+
+
+def save_plan(plan):
+    meta_set("plan", plan)
+    return plan
+
+
+def plan_start(send=True):
+    settings = get_settings()
+    plan = PLANNER.build(settings)
+    plan.update(status="pantry", created=now_iso())
+    save_plan(plan)
+    if send:
+        shop = datetime.date.fromisoformat(plan["shop_day"])
+        day = ["в понедельник", "во вторник", "в среду", "в четверг", "в пятницу", "в субботу", "в воскресенье"][shop.weekday()]
+        notify(f"Готовлю список покупок на закупку {day}. Проверьте, что есть дома, и меню на неделю.")
+    return plan
+
+
+def plan_swap(n, meal, recipe_id=None):
+    plan = get_plan()
+    settings = get_settings()
+    if not recipe_id:
+        alts = PLANNER.alternatives(plan, n, meal, settings)
+        if not alts:
+            return plan
+        n, meal = PLANNER.source_slot(plan, n, meal)
+        current = plan["days"][n]["meals"][meal]["id"]
+        seen = plan.setdefault("seen", {}).setdefault(f"{n}-{meal}", [])
+        seen.append(current)
+        fresh = [a for a in alts if a["id"] not in seen] or alts
+        recipe_id = fresh[0]["id"] if len(fresh) == 1 else random.choice(fresh[:5])["id"]
+    PLANNER.replace(plan, n, meal, recipe_id, settings)
+    return save_plan(plan)
+
+
+def store_hint(entry, settings):
+    offer = best_offer(entry.get("he"))
+    hint = f"{offer['chain']}, от {offer['price']:g} ₪" if offer else ""
+    if settings.get("use_mania_for_meat") and entry.get("group") in MEAT_GROUPS_SHOP:
+        with db() as conn:
+            manual = [dict(r) for r in conn.execute("SELECT * FROM manual WHERE store='Мания'")]
+        name_groups = {entry.get("group")}
+        for m in manual:
+            from recipes import parse_have as _ph  # pylint: disable=import-outside-toplevel
+            if _ph(m["name"])[0] & name_groups:
+                per_kg = PLANNER.unit_price(entry.get("he"))
+                if not per_kg or per_kg[1] != "кг" or m["price"] <= per_kg[0]:
+                    hint = f"Мания, {m['price']:g} ₪/{m['unit']}"
+                break
+    return hint
+
+
+def plan_approve_menu():
+    plan = get_plan()
+    settings = get_settings()
+    items = PLANNER.shopping_list(plan, settings)
+    need_ha()
+    existing = {i["summary"].split(" — ")[0].lower() for i in shopping_items() if i.get("status") != "completed"}
+    added = []
+    for entry in items:
+        title = entry["name"]
+        if title.lower() in existing:
+            continue
+        text = f"{title} — {entry['amount_text']}" if entry.get("amount_text") else title
+        hint = store_hint(entry, settings)
+        desc = (hint + " · " if hint else "") + "меню: " + ", ".join(entry["dishes"][:3])
+        shopping_add(text, desc)
+        added.append(text)
+    plan.update(status="done", approved=now_iso(), list=added)
+    save_plan(plan)
+    notify(f"Список покупок готов: {len(added)} продуктов, меню примерно на {plan.get('total', 0):g} ₪.")
+    return {"added": added, "total": plan.get("total")}
+
+
+def plan_today():
+    plan = get_plan()
+    if not plan:
+        return None
+    today = datetime.date.today().isoformat()
+    for day in plan["days"]:
+        if day["date"] == today:
+            return {MEAL_NAMES[m]: (s["name"] + (f" ({s['note']})" if s.get("note") else "")) for m, s in day["meals"].items() if s}
+    return None
+
+
+def plan_due():
+    """Is it time to start the weekly plan (the evening before shopping)?"""
+    settings = get_settings()
+    if not settings.get("plan_auto", True):
+        return False
+    shop, _start = menu_start(settings)
+    remind = datetime.datetime.combine(shop - datetime.timedelta(days=int(settings.get("plan_days_before", 1))),
+                                       datetime.time(int(settings.get("plan_hour", 19))))
+    now = datetime.datetime.now()
+    if not remind <= now < datetime.datetime.combine(shop, datetime.time(23, 59)):
+        return False
+    plan = get_plan()
+    return not plan or plan.get("shop_day") != shop.isoformat()
+
+
 def shopping_history():
     with db() as conn:
         return [dict(r) for r in conn.execute(
@@ -1076,6 +1221,9 @@ def shopping_janitor():
     time.sleep(20)
     while True:
         try:
+            if HA is not None and HA.connected.is_set() and PLANNER and plan_due():
+                log.info("Starting weekly plan")
+                plan_start()
             if HA is not None and HA.connected.is_set():
                 moved = shopping_housekeeping()
                 if moved:
@@ -1243,6 +1391,22 @@ def jarvis_action(action, data):
                 settings[key] = value
         meta_set("settings", settings)
         return settings
+    if action == "plan_status":
+        plan = get_plan() or {}
+        return {"status": {"pantry": "ждёт проверки кладовой", "menu": "ждёт утверждения меню",
+                           "done": "утверждено, список покупок готов"}.get(plan.get("status"), "плана нет"),
+                "shop_day": plan.get("shop_day"), "estimated_total": plan.get("total"), "budget": settings.get("budget"),
+                "today": plan_today(),
+                "menu": [{"day": d["label"], **{MEAL_NAMES[m]: s["name"] for m, s in d["meals"].items() if s}}
+                         for d in plan.get("days", [])]}
+    if action == "plan_start":
+        plan = plan_start(send=False)
+        return {"status": "составлено, проверь кладовую и меню во вкладке «Еда»", "estimated_total": plan.get("total")}
+    if action == "plan_approve":
+        plan = get_plan()
+        if not plan:
+            return {"error": "плана нет — сначала составь меню"}
+        return plan_approve_menu()
     if action == "pantry":
         items = PANTRY.items()
         sp = spending()
@@ -1439,6 +1603,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, shopping_history())
             if url.path == "/api/pantry":
                 return self._send(200, {"items": PANTRY.items(), "spending": spending()})
+            if url.path == "/api/plan":
+                return self._send(200, get_plan() or {})
+            if url.path == "/api/plan/alternatives":
+                plan = get_plan()
+                return self._send(200, PLANNER.alternatives(plan, int(qs.get("n", 0)), qs.get("meal", "dinner"), get_settings(), limit=40))
             if url.path == "/api/search":
                 return self._send(200, search(qs.get("q", ""), int(qs.get("limit", 15))))
             if url.path == "/api/stores":
@@ -1489,6 +1658,27 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "нет такой сети"})
                 set_chain(chain, bool(data.get("enabled")))
                 return self._send(200, chains_info())
+            if url.path == "/api/plan":
+                act = data.get("action")
+                try:
+                    if act == "start":
+                        return self._send(200, plan_start(send=bool(data.get("notify"))))
+                    if act == "approve_pantry":
+                        plan = get_plan()
+                        plan["status"] = "menu"
+                        PLANNER.price(plan, get_settings())
+                        return self._send(200, save_plan(plan))
+                    if act == "swap":
+                        return self._send(200, plan_swap(int(data["n"]), data["meal"], data.get("id")))
+                    if act == "approve_menu":
+                        return self._send(200, {**plan_approve_menu(), "plan": get_plan()})
+                    if act == "reset":
+                        meta_set("plan", None)
+                        return self._send(200, {})
+                except Exception as exc:  # pylint: disable=broad-except
+                    log.exception("plan action failed")
+                    return self._send(500, {"error": str(exc)})
+                return self._send(400, {"error": "неизвестное действие"})
             if url.path == "/api/receipt":
                 try:
                     return self._send(200, recognize_receipt(self._raw()))
@@ -1581,10 +1771,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global BOOK, HA, SUPERVISOR_TOKEN, PANTRY  # pylint: disable=global-statement
+    global BOOK, HA, SUPERVISOR_TOKEN, PANTRY, PLANNER  # pylint: disable=global-statement
     init_db()
     BOOK = RecipeBook(DATA_DIR, db, meta_get, meta_set)
     PANTRY = Pantry(db, _db_lock)
+    PLANNER = Planner(BOOK, search, PANTRY, lambda: [])
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:  # s6-overlay keeps the container env here, not in our env
         try:
