@@ -6,7 +6,23 @@ import math
 import random
 
 from pantry import to_unit, fmt_amount, AVG_KG
+import re
+
+import vocab
 from recipes import parse_have, _norm
+
+
+def product_name(name):
+    """'Хлеб к подаче', 'Белый хлеб' -> 'Хлеб'; 'Сметана или варенье к подаче' -> 'Сметана'."""
+    clean = re.sub(r"\(.*?\)", "", name or "")
+    clean = re.sub(r"\b(к подаче|для подачи|по вкусу|для жарки|для смазки)\b", "", clean, flags=re.I)
+    clean = re.split(r"\s+или\s+", clean, flags=re.I)[0]
+    clean = re.sub(r"\bв собственном$", "в собственном соку", clean.strip())
+    clean = re.sub(r"\s+", " ", clean).strip(" ,.")
+    if re.search(r"соку|консерв|маринов|солён|солен|копч|заморож|сушён|сушен", clean, re.I):
+        return clean[:1].upper() + clean[1:]  # a different product than the fresh one
+    canon = vocab.canonical(clean) or vocab.best_name(clean)
+    return (canon or clean).capitalize()
 
 MEAL_NAMES = {"breakfast": "Завтрак", "lunch": "Обед", "dinner": "Ужин"}
 DAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
@@ -296,14 +312,15 @@ class Planner:
             for ing in recipe.get("ingredients") or []:
                 if ing.get("group") in STAPLE_GROUPS:
                     continue
-                key = _norm(ing["name"].split(" (")[0])
+                title = product_name(ing["name"])
+                key = _norm(title)
                 base = None
                 for b in ("кг", "л", "шт"):
                     amount = to_unit(ing.get("qty"), ing.get("unit"), b, ing.get("group"))
                     if amount is not None:
                         base = b
                         break
-                entry = need.setdefault(key, {"name": ing["name"].split(" (")[0], "he": ing.get("he"),
+                entry = need.setdefault(key, {"name": title, "he": ing.get("he"),
                                               "group": ing.get("group"), "amount": 0.0, "unit": base,
                                               "dishes": [], "other_units": []})
                 if base and entry["unit"] in (None, base):

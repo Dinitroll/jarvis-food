@@ -29,7 +29,7 @@ from recipes import RecipeBook
 import vocab
 import sources
 from pantry import Pantry
-from planner import Planner, menu_start, MEAL_NAMES
+from planner import Planner, menu_start, MEAL_NAMES, product_name
 import random
 import socket
 
@@ -1281,7 +1281,7 @@ def shopping_recipe(recipe):
     for ing in recipe["ingredients"]:
         if ing.get("group") in STAPLES:
             continue
-        name = ing["name"].split(" (")[0]
+        name = product_name(ing["name"])
         if name.lower() in open_items:
             continue
         qty = f"{ing['qty']} {ing['unit']}".strip() if ing.get("qty") else ""
