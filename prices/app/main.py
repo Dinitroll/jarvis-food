@@ -346,6 +346,14 @@ def update_stores(chain, root):
     return len(rows)
 
 
+def city_matches(city, city_field, hay):
+    """A store's City may be a CBS code or a name; a street can carry a city
+    name too, so a numeric City is compared by code only."""
+    if city_field.isdigit():
+        return city_field in (CITY_CODES.get(city), norm_id(city))
+    return city in hay
+
+
 def select_stores(chain, opts):
     explicit = [norm_id(s) for s in opts.get(f"{chain}_store_ids") or []]
     cities = [c.strip() for c in opts.get("cities") or [] if c.strip()]
@@ -359,10 +367,7 @@ def select_stores(chain, opts):
             if explicit:
                 ok = store["store_id"] in explicit
             else:
-                ok = any(
-                    city in hay or city_field == CITY_CODES.get(city) or city_field == norm_id(city)
-                    for city in cities
-                )
+                ok = any(city_matches(city, city_field, hay) for city in cities)
             if ok:
                 chosen.append(store["store_id"])
         conn.executemany(
