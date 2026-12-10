@@ -416,6 +416,8 @@ def refresh(only=None):
                 report["trace"] = traceback.format_exc()[-1500:]
             result[chain] = report
         meta_set("last_refresh", {"finished": now_iso(), "chains": result})
+        if PLANNER:
+            PLANNER.reset_caches()
         if not only and all("error" not in r for r in result.values()):
             meta_set("last_ok", now_iso())
     finally:
@@ -1680,6 +1682,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, enrich_items(shopping_items()))
             if url.path == "/api/chains":
                 return self._send(200, chains_info())
+            if url.path == "/api/pack":
+                names = [n.strip() for n in qs.get("q", "").split(",") if n.strip()]
+                return self._send(200, {n: PLANNER.pack_for(vocab.lookup(n) or ru_to_he(n)[0]) for n in names})
             if url.path == "/api/test_chain":
                 chain = qs.get("chain", "")
                 started = time.time()
@@ -1961,6 +1966,7 @@ def main():
     BOOK = RecipeBook(DATA_DIR, db, meta_get, meta_set)
     PANTRY = Pantry(db, _db_lock)
     PLANNER = Planner(BOOK, search, PANTRY, lambda: [])
+    PANTRY.pack_lookup = lambda name: PLANNER.pack_for(vocab.lookup(name) or "")
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:  # s6-overlay keeps the container env here, not in our env
         try:

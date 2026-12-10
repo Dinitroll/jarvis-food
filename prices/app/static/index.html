@@ -104,6 +104,9 @@
   .bar > div { height: 100%; background: var(--accent); }
   .pitem { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
   .pitem:first-child { border-top: 0; }
+  .dot { display: inline-block; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--danger); color: #fff;
+    font-size: 11px; line-height: 16px; text-align: center; margin-left: 4px; vertical-align: 2px; }
+  .pitem.check { background: #fff3bf33; border-left: 3px solid #f08c00; padding-left: 8px; border-radius: 0; }
   .qty { display: inline-flex; align-items: center; gap: 2px; }
   .qty button { width: 28px; height: 28px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; font-size: 16px; cursor: pointer; }
   .qty span { min-width: 54px; text-align: center; font-size: 14px; cursor: pointer; }
@@ -216,6 +219,7 @@
   </div>
   <button class="btn primary" style="width:100%;margin-bottom:12px" id="pcook">🍳 Что приготовить из того, что на складе</button>
   <div id="psuggest"></div>
+  <div id="pcheck"></div>
   <div class="card" id="plist"><div class="empty">Загружаю…</div></div>
   <div id="pappr"></div>
   <div class="muted">Свежее «уходит» само: зелень и овощи ~неделя, мясо 3 дня, молочное ~10 дней, крупы и консервы месяцами. Кнопка «Приготовили» в рецепте списывает продукты. Джарвису можно сказать: «молоко закончилось».</div>
@@ -773,7 +777,7 @@ async function loadHistory() {
   } catch (e) { $("shhist").innerHTML = ""; }
 }
 window.readd = async (btn) => { loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({add: btn.dataset.name})})); toast("Добавлено в список ✓"); };
-window.toggleItem = async (uid, done) => loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({uid, status: done ? "completed" : "needs_action"})}));
+window.toggleItem = async (uid, done) => { loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({uid, status: done ? "completed" : "needs_action"})})); refreshStockBadge(); };
 $("shform").onsubmit = async (e) => {
   e.preventDefault();
   hideAc();
@@ -917,19 +921,28 @@ async function loadPantry(data) {
       ${sp.receipts.length ? `<div class="muted" style="margin-top:6px">${sp.receipts.map((r) => esc(r.store || "чек") + " " + money(r.total)).join(" · ")}</div>` : '<div class="muted" style="margin-top:6px">Пока ни одного чека — сфоткай во вкладке «Покупки».</div>'}`;
     const groups = {};
     window.PITEMS = Object.fromEntries(d.items.map((i) => [i.id, i]));
+    setStockBadge(d.items.filter((i) => i.check).length);
     d.items.forEach((i) => (groups[i.category] = groups[i.category] || []).push(i));
     const order = CAT_ORDER.filter((k) => groups[k]);
     $("plist").innerHTML = order.map((k) => `<div class="cathead">${CAT_ICON[k] || ""} ${esc(k)} <span style="font-weight:400">· ${groups[k].length}</span></div>` +
-      groups[k].map((i) => `<div class="pitem"><span>${esc(i.name)}${i.days_left != null && i.days_left < 30 ? ` <span class="left ${i.days_left <= 2 ? "soon" : ""}">${i.days_left <= 0 ? "сегодня" : "ещё " + i.days_left + " дн."}</span>` : ""}</span>
+      groups[k].map((i) => `<div class="pitem ${i.check ? "check" : ""}"><span>${esc(i.name)}${i.days_left != null && i.days_left < 30 ? ` <span class="left ${i.days_left <= 2 ? "soon" : ""}">${i.days_left <= 0 ? "сегодня" : "ещё " + i.days_left + " дн."}</span>` : ""}</span>
         <span style="display:flex;align-items:center;gap:4px">
           ${i.amount != null ? `<span class="qty"><button onclick="pantryStep(${i.id}, ${i.amount}, -${i.step}, '${i.unit}')" aria-label="Меньше">−</button>
             <span onclick="pantryEdit(${i.id})">${esc(i.amount_text)}</span>
             <button onclick="pantryStep(${i.id}, ${i.amount}, ${i.step}, '${i.unit}')" aria-label="Больше">+</button></span>`
-            : `<button class="btn" style="padding:3px 8px;font-size:13px" onclick="pantryEdit(${i.id})">сколько?</button>`}
+            : `<button class="btn" style="padding:3px 8px;font-size:13px;border-color:#f08c00;color:#f08c00" onclick="pantryEdit(${i.id})">укажи сколько</button>`}
           <button class="xbtn" onclick="pantryRemove(${i.id})" aria-label="Закончилось">×</button></span></div>`).join("")).join("")
       || '<div class="empty">Пока пусто. Отметь покупки купленными или сфоткай чек.</div>';
   } catch (e) { $("plist").innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + "</div>"; }
 }
+function setStockBadge(n) {
+  const b = document.querySelector('nav button[data-tab="home"]');
+  b.innerHTML = "Склад" + (n ? `<span class="dot">${n}</span>` : "");
+  const note = $("pcheck");
+  if (note) note.innerHTML = n ? `<div class="card" style="border-color:#f08c00">⚠️ Проверь ${n} ${n === 1 ? "продукт" : "продукта"}: неизвестно сколько. Нажми «укажи сколько» у выделенных.</div>` : "";
+}
+async function refreshStockBadge() { try { const d = await api("api/pantry"); setStockBadge(d.items.filter((i) => i.check).length); } catch (e) {} }
+setInterval(refreshStockBadge, 60000);
 window.pantryStep = async (id, amount, step, unit) => {
   const v = Math.round((amount + step) * 1000) / 1000;
   loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({set: id, amount: Math.max(0, v), unit})}));
@@ -1296,6 +1309,7 @@ window.toMenu = async (id) => {
   $("sheetok").style.display = "none";
   $("sheet").style.display = "flex";
 };
+refreshStockBadge();
 loadRecipes().then(async () => { await loadPlan(); setRTab(PLAN && PLAN.days ? "menu" : "all"); });
 loadStatus();
 </script>

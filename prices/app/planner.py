@@ -3,6 +3,7 @@ fit the budget, and turn the approved menu into a shopping list minus the pantry
 
 import datetime
 import math
+import re
 import random
 
 from pantry import to_unit, fmt_amount, AVG_KG
@@ -62,6 +63,46 @@ def family_portions(settings):
     return max(1.0, float(settings.get("adults", 2)) + 0.6 * float(settings.get("kids", 0)))
 
 
+def parse_pack(qty, unit_text, name=""):
+    """Pack size of a shelf product from the chain's Quantity / UnitOfMeasure fields:
+    ('1.00', 'ק"ג') -> (1, 'кг'); ('500', '100 גרם') -> (0.5, 'кг'); ('200', '100 מ"ל') -> (0.2, 'л');
+    ('12', 'יחידה') -> (12, 'шт')."""
+    try:
+        q = float(str(qty or "").replace(",", "."))
+    except ValueError:
+        q = 0
+    u = unit_text or ""
+    if q > 0:
+        if any(w in u for w in ('ק"ג', "קילו", "קג")):
+            return (q, "кг") if q <= 25 else (q / 1000, "кг")
+        if any(w in u for w in ("גרם", "גר", "ג'")):
+            return (q / 1000, "кг") if q >= 5 else None
+        if any(w in u for w in ('מ"ל', "מל", "מיליליטר")):
+            return (q / 1000, "л") if q >= 5 else None
+        if "ליטר" in u:
+            return (q, "л") if q <= 20 else (q / 1000, "л")
+        if "יח" in u and q > 1:
+            return (q, "шт")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(ק\"ג|קילו|גרם|גר'?|ג'|ליטר|ל'|מ\"ל|מל|יח'?)", name or "")
+    if m:
+        v, w = float(m.group(1)), m.group(2)
+        if w.startswith("ק"):
+            return (v, "кг")
+        if w.startswith("ג"):
+            return (v / 1000, "кг")
+        if w.startswith("מ"):
+            return (v / 1000, "л")
+        if w.startswith("ל"):
+            return (v, "л")
+        if w.startswith("י") and v > 1:
+            return (v, "шт")
+    return None
+
+
+def pack_label(size, unit):
+    return fmt_amount(size, unit)
+
+
 class Planner:
     def __init__(self, book, search, pantry, manual_prices):
         self.book = book
@@ -69,6 +110,50 @@ class Planner:
         self.pantry = pantry
         self.manual_prices = manual_prices  # () -> [{name, price, unit, store}]
         self._price_cache = {}
+        self._pack_cache = {}
+
+    # ---------------- packs: how a product is sold ----------------
+    def pack_for(self, hebrew):
+        """The usual pack of a product in the user's stores, from the price files:
+        {'size', 'unit', 'label'}; None when it is sold by weight or unknown."""
+        if not hebrew:
+            return None
+        if hebrew in self._pack_cache:
+            return self._pack_cache[hebrew]
+        found = [p for p in self.search(hebrew, 60) if p.get("match", 2) >= 2 and p.get("starts", True) and not p.get("manual")]
+        result = None
+        if found:
+            weighted = sum(1 for p in found if p.get("weighted"))
+            if weighted * 2 < len(found):
+                sizes = {}
+                for p in found:
+                    if p.get("weighted"):
+                        continue
+                    pk = parse_pack(p.get("quantity"), p.get("unit"), p.get("name"))
+                    if pk:
+                        key = (round(pk[0], 3), pk[1])
+                        sizes[key] = sizes.get(key, 0) + 1
+                if sizes:
+                    (size, unit), _n = max(sizes.items(), key=lambda kv: (kv[1], -kv[0][0]))
+                    result = {"size": size, "unit": unit, "label": pack_label(size, unit)}
+        self._pack_cache[hebrew] = result
+        return result
+
+    def reset_caches(self):
+        self._price_cache.clear()
+        self._pack_cache.clear()
+
+    def round_to_packs(self, amount, unit, hebrew):
+        """1.3 кг of flour -> 2 packs of 1 кг. Units кг and л are treated as equal (water-like food)."""
+        pack = self.pack_for(hebrew)
+        if not pack or amount is None or unit is None:
+            return None
+        same = pack["unit"] == unit or {pack["unit"], unit} == {"кг", "л"}
+        if not same:
+            return None
+        n = max(1, math.ceil(amount / pack["size"] - 0.05))
+        text = pack["label"] if n == 1 else f"{n} × {pack['label']}"
+        return {"packs": n, "amount": n * pack["size"], "unit": pack["unit"], "text": text}
 
     # ---------------- prices ----------------
     def unit_price(self, hebrew):
@@ -365,6 +450,12 @@ class Planner:
                 if h.get("unit") == entry["unit"] and h.get("amount"):
                     entry["amount"] -= h["amount"]
             if entry["unit"] and entry["amount"] <= 0.05 and not entry["other_units"]:
+                continue
+            packed = self.round_to_packs(entry["amount"], entry["unit"], entry.get("he")) if entry["unit"] else None
+            if packed:
+                entry["amount"], entry["unit"] = packed["amount"], packed["unit"]
+                entry["amount_text"] = packed["text"]
+                out.append(entry)
                 continue
             if entry["unit"] == "шт":
                 entry["amount"] = math.ceil(entry["amount"] - 0.05)

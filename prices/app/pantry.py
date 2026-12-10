@@ -36,6 +36,13 @@ def parse_amount(text):
             amount = 1.5 if "полтора" in half else 0.5
             name = re.sub(re.escape(half), "", low).strip(" ,.-—")
             return name or text, amount, unit
+    multi = re.search(r"(\d+)\s*[×x\*]\s*(\d+(?:\.\d+)?)\s*(" + "|".join(p for p, _, _ in UNIT_WORDS) + r")", low)
+    if multi:
+        count, each = int(multi.group(1)), float(multi.group(2))
+        for pattern, u, f in UNIT_WORDS:
+            if re.fullmatch(pattern, multi.group(3)):
+                name = (text[: multi.start()] + text[multi.end():]).strip(" ,.-—")
+                return name or text, round(count * each * f, 3), u
     match = re.search(r"(?<![\w.])(\d+(?:\.\d+)?)(?!\s*%|\d)\s*(" + "|".join(p for p, _, _ in UNIT_WORDS) + r")?", low)
     if not match:
         return text, None, None
@@ -94,6 +101,8 @@ def fmt_amount(amount, unit):
 
 
 class Pantry:
+    pack_lookup = None  # name -> {'size', 'unit'} from the stores' price files
+
     def __init__(self, db, lock):
         self.db = db
         self.lock = lock
@@ -109,7 +118,7 @@ class Pantry:
                     items TEXT, created_at TEXT);
                 """
             )
-            for col in ("amount REAL", "unit TEXT", "size TEXT"):
+            for col in ("amount REAL", "unit TEXT", "size TEXT", "estimated INTEGER DEFAULT 0"):
                 try:
                     conn.execute(f"ALTER TABLE pantry ADD COLUMN {col}")
                 except Exception:  # pylint: disable=broad-except
@@ -138,6 +147,11 @@ class Pantry:
         name = name.strip()
         if not name:
             return None
+        estimated = 0
+        if amount is None and self.pack_lookup:
+            pack = self.pack_lookup(name)
+            if pack:
+                amount, unit, estimated = pack["size"], pack["unit"], 1  # one usual pack
         category = vocab.category_of(name)
         if category in NOT_FOOD:
             return None
@@ -157,15 +171,15 @@ class Pantry:
                 elif amount is None:
                     new_amount, new_unit = row["amount"], row["unit"]
                 conn.execute("UPDATE pantry SET amount=?, unit=?, size=COALESCE(?, size), source=?, price=COALESCE(?, price),"
-                             " added_at=?, expires_at=? WHERE id=?",
+                             " added_at=?, expires_at=?, estimated=? WHERE id=?",
                              (new_amount, new_unit, size, source, price, when.isoformat(timespec="seconds"),
-                              expires.isoformat(timespec="seconds"), row["id"]))
+                              expires.isoformat(timespec="seconds"), estimated, row["id"]))
                 return row["id"]
             cur = conn.execute(
-                "INSERT INTO pantry(name, qty, category, source, price, added_at, expires_at, amount, unit, size)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO pantry(name, qty, category, source, price, added_at, expires_at, amount, unit, size, estimated)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (name, "", category, source, price, when.isoformat(timespec="seconds"),
-                 expires.isoformat(timespec="seconds"), amount, unit, size))
+                 expires.isoformat(timespec="seconds"), amount, unit, size, estimated))
             return cur.lastrowid
 
     def set_amount(self, item_id, amount, unit=None):
@@ -174,9 +188,9 @@ class Pantry:
                 conn.execute("DELETE FROM pantry WHERE id=?", (item_id,))
                 return
             if unit:
-                conn.execute("UPDATE pantry SET amount=?, unit=? WHERE id=?", (amount, unit, item_id))
+                conn.execute("UPDATE pantry SET amount=?, unit=?, estimated=0 WHERE id=?", (amount, unit, item_id))
             else:
-                conn.execute("UPDATE pantry SET amount=? WHERE id=?", (amount, item_id))
+                conn.execute("UPDATE pantry SET amount=?, estimated=0 WHERE id=?", (amount, item_id))
 
     def update_by_text(self, text, source="Джарвис"):
         """'молоко 0.5 л' -> set if at home, add otherwise."""
@@ -220,6 +234,8 @@ class Pantry:
             r["days_left"] = left
             r["amount_text"] = fmt_amount(r.get("amount"), r.get("unit")) + (f" × {r['size']}" if r.get("size") else "")
             r["step"] = STEP.get(r.get("unit"), 1)
+            # needs a look: amount unknown, or guessed from a typical pack
+            r["check"] = r.get("amount") is None
         return rows
 
     def expire(self):
