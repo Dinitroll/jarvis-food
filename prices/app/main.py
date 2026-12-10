@@ -1196,6 +1196,30 @@ def plan_today():
     return None
 
 
+NAG_UNTIL = {"утро": 11, "день": 15, "вечер": 20}
+
+
+def plan_nag():
+    """On shopping day, remind every hour (from 8:00 until the shopping time) while the plan is not approved."""
+    plan = get_plan()
+    if not plan or plan.get("status") in (None, "done"):
+        return False
+    now = datetime.datetime.now()
+    if plan.get("shop_day") != now.date().isoformat():
+        return False
+    settings = get_settings()
+    if not 8 <= now.hour < NAG_UNTIL.get(settings.get("shopping_time"), 20):
+        return False
+    last = plan.get("last_nag")
+    if last and now - datetime.datetime.fromisoformat(last) < datetime.timedelta(minutes=55):
+        return False
+    step = "проверьте, что есть дома, и утвердите меню" if plan["status"] == "pantry" else "утвердите меню"
+    notify(f"Сегодня закупка, а список покупок ещё не готов — {step}. Напомню через час.")
+    plan["last_nag"] = now.isoformat(timespec="seconds")
+    save_plan(plan)
+    return True
+
+
 def plan_due():
     """Is it time to start the weekly plan (the evening before shopping)?"""
     settings = get_settings()
@@ -1224,6 +1248,8 @@ def shopping_janitor():
             if HA is not None and HA.connected.is_set() and PLANNER and plan_due():
                 log.info("Starting weekly plan")
                 plan_start()
+            if HA is not None and HA.connected.is_set() and PLANNER and plan_nag():
+                log.info("Reminded about the unapproved plan")
             if HA is not None and HA.connected.is_set():
                 moved = shopping_housekeeping()
                 if moved:
