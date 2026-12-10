@@ -831,8 +831,17 @@ def shopping_items():
     return (resp or {}).get(SHOP_ENTITY, {}).get("items", [])
 
 
+def item_descriptions(items):
+    notes = meta_get("item_desc", {}) or {}
+    for item in items:
+        if not item.get("description") and notes.get(item["summary"]):
+            item["description"] = notes[item["summary"]]
+    return items
+
+
 def enrich_items(items):
     """Add category (for grouping) and source (recipe / menu) for the UI."""
+    item_descriptions(items)
     for item in items:
         item["category"] = vocab.category_of(item["summary"].split(" — ")[0])
         desc = item.get("description") or ""
@@ -843,10 +852,16 @@ def enrich_items(items):
 
 
 def shopping_add(text, description=None):
-    data = {"item": text}
+    """Add to the HA list. HA's own shopping list can't hold a description,
+    so the hint (store, dish) is kept here, keyed by the item text."""
+    HA.call_service("todo", "add_item", {"item": text}, {"entity_id": SHOP_ENTITY})
     if description:
-        data["description"] = description
-    HA.call_service("todo", "add_item", data, {"entity_id": SHOP_ENTITY})
+        with _shop_lock:
+            notes = meta_get("item_desc", {}) or {}
+            notes[text] = description
+            if len(notes) > 500:
+                notes = dict(list(notes.items())[-300:])
+            meta_set("item_desc", notes)
 
 
 HISTORY_DAYS = 30
@@ -871,6 +886,7 @@ def archive_items(items, seen):
     """Save ticked items to purchase history, then remove them from the HA list."""
     if not items:
         return 0
+    item_descriptions(items)
     now = now_iso()
     with _db_lock, db() as conn:
         conn.executemany(
