@@ -1201,6 +1201,22 @@ def plan_approve_menu():
     return {"added": added, "total": plan.get("total")}
 
 
+def plan_rebuild_list():
+    """Replace the not-yet-bought items that came from the menu with a fresh, merged list."""
+    plan = get_plan()
+    if not plan or plan.get("status") != "done":
+        raise ValueError("меню ещё не утверждено")
+    notes = meta_get("item_desc", {}) or {}
+    ours = set(plan.get("list") or [])
+    stale = [i["uid"] for i in shopping_items() if i.get("status") != "completed"
+             and (i["summary"] in ours or "меню:" in (notes.get(i["summary"]) or ""))]
+    if stale:
+        HA.call_service("todo", "remove_item", {"item": stale}, {"entity_id": SHOP_ENTITY})
+    plan["status"] = "menu"
+    save_plan(plan)
+    return plan_approve_menu()
+
+
 def plan_today():
     plan = get_plan()
     if not plan:
@@ -1714,6 +1730,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(200, plan_swap(int(data["n"]), data["meal"], data.get("id")))
                     if act == "approve_menu":
                         return self._send(200, {**plan_approve_menu(), "plan": get_plan()})
+                    if act == "rebuild_list":
+                        return self._send(200, {**plan_rebuild_list(), "plan": get_plan()})
                     if act == "reset":
                         meta_set("plan", None)
                         return self._send(200, {})

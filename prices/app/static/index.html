@@ -1033,10 +1033,15 @@ async function loadMenu() {
   });
   if (p.status === "menu" || p.status === "pantry") html += `<button class="btn primary approve" onclick="approveMenu(this)">✓ Утвердить меню → составить список покупок</button>`;
   if (p.status === "done") html += `<div class="card">✓ Меню утверждено, список покупок готов (${(p.list || []).length} продуктов). <a href="#" onclick="goTab('shopping');return false">Открыть покупки</a>
-    <div class="row" style="margin-top:8px"><button class="btn" onclick="startPlan()">Составить заново</button></div></div>`;
+    <div class="row" style="margin-top:8px"><button class="btn" onclick="rebuildList(this)">Пересобрать список</button><button class="btn" onclick="startPlan()">Новое меню</button></div></div>`;
   html += `<div id="dishpick"></div>`;
   $("menubox").innerHTML = html;
 }
+window.rebuildList = async (b) => {
+  b.disabled = true; b.textContent = "Пересобираю…";
+  const r = await api("api/plan", {method: "POST", body: JSON.stringify({action: "rebuild_list"})});
+  toast(`Список пересобран: ${r.added.length} продуктов ✓`); loadMenu();
+};
 window.startPlan = async () => {
   $("menubox").innerHTML = '<div class="empty">Составляю меню… (считаю цены, это до минуты)</div>';
   await api("api/plan", {method: "POST", body: JSON.stringify({action: "start"})});
