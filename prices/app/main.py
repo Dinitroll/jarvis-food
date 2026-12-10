@@ -852,8 +852,15 @@ def generate_recipe(name):
 "he": "1–2 слова на иврите, как товар называется на полке израильского супермаркета (например אורז, חזה עוף, גבינה צהובה); пусто для соли и специй",
 "group": "одно из: {GROUP_NAMES}", "main": true для основных продуктов, false для соли, масла, специй и мелочей}}],
 "steps": [{{"text": "шаг по-русски, коротко и понятно", "timer": минут ожидания в этом шаге или 0}}]}}"""
+    entity = os.environ.get("AI_TASK_ENTITY")
+    if not entity:
+        states = HA.request({"type": "get_states"})
+        entity = next((st["entity_id"] for st in states
+                       if st["entity_id"].startswith("ai_task.") and st["state"] != "unavailable"), None)
+    if not entity:
+        raise RuntimeError("в Home Assistant нет ИИ-задач (AI Task)")
     resp = HA.call_service("ai_task", "generate_data",
-                           {"task_name": f"recipe {name}", "instructions": instructions},
+                           {"task_name": f"recipe {name}", "instructions": instructions, "entity_id": entity},
                            return_response=True, timeout=120)
     raw = (resp or {}).get("data")
     if isinstance(raw, str):
