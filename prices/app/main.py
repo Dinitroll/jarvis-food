@@ -1161,9 +1161,9 @@ def recognize_receipt_url(url):
     url = match.group(0).rstrip(").,")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     body, ctype, final = _http_get(url)
-    pz = _pairzon_text(final)
+    pz = _pairzon_doc(final)
     if pz:
-        return _ai_receipt(stamp, text=pz)
+        return _pairzon_receipt(stamp, pz)
     for _hop in range(2):
         if "pdf" in ctype or body[:4] == b"%PDF":
             return _ai_receipt(stamp, attachment=_save_receipt_file(stamp, body, "pdf"))
@@ -1195,6 +1195,85 @@ def _pack_by_code(code):
         return None
     pk = parse_pack(row["qty"], row["unit"], row["name"])
     return fmt_amount(*pk) if pk else None
+
+
+def _pairzon_doc(final_url):
+    parts = urllib.parse.urlparse(final_url)
+    q = urllib.parse.parse_qs(parts.query)
+    if "pairzon.com" not in parts.netloc or not q.get("id"):
+        return None
+    api = f"{parts.scheme}://{parts.netloc}/v1.0/documents/{q['id'][0]}?p={q.get('p', [''])[0]}"
+    raw, _ct, _f = _http_get(api)
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
+SKIP_LINES = re.compile(r"מיחזור|פיקדון|שקית|הנחה|קופון|עיגול")
+
+
+def _translate_names(names):
+    """Hebrew shop names -> short Russian names, many at once (small answer, no token limit trouble)."""
+    out = {}
+    for start in range(0, len(names), 40):
+        chunk = names[start:start + 40]
+        prompt = ("Переведи названия товаров с израильского чека на русский: коротко, в именительном падеже, "
+                  "как в списке покупок («Гель для стирки», «Рис персидский», «Мука», «Сахар», «Лук», «Виноград красный»). "
+                  "Ответь ТОЛЬКО JSON-массивом строк той же длины и в том же порядке, без пояснений:\n"
+                  + json.dumps(chunk, ensure_ascii=False))
+        resp = HA.call_service("ai_task", "generate_data", {"task_name": "receipt names", "instructions": prompt,
+                                                             "entity_id": ai_task_entity()},
+                               return_response=True, timeout=120)
+        raw = (resp or {}).get("data")
+        if not isinstance(raw, list):
+            m = re.search(r"\[.*\]", str(raw or ""), re.S)
+            raw = json.loads(m.group(0)) if m else []
+        for he, ru in zip(chunk, raw):
+            out[he] = str(ru).strip()
+    return out
+
+
+def _pairzon_receipt(stamp, d):
+    """Read an Osher Ad digital receipt straight from its data: exact lines, weights and barcodes."""
+    from planner import parse_pack  # pylint: disable=import-outside-toplevel
+    store = d.get("store") or {}
+    chain = ((store.get("business") or {}).get("name") or "").strip()
+    store_ru = {"אושר עד": "Ошер Ад"}.get(chain, chain)
+    date = next((str(v) for k, v in d.items() if re.search("date|time|created", k, re.I) and v), "")
+    m = re.search(r"\d{4}-\d\d-\d\d", date)
+    lines = []
+    for it in d.get("items") or []:
+        he = (it.get("name") or "").strip()
+        price = to_float(it.get("total")) or to_float(it.get("price")) or 0
+        if not he or SKIP_LINES.search(he) or price <= 0:
+            continue
+        qty = to_float(it.get("quantity")) or 1
+        weight = to_float(it.get("weight"))
+        amount, unit, size = qty, "шт", None
+        if weight:
+            amount, unit, qty = round(weight / 1000, 3), "кг", round(weight / 1000, 3)
+        else:
+            with db() as conn:
+                row = conn.execute("SELECT name, qty, unit, weighted FROM items WHERE code=? LIMIT 1",
+                                   (str(it.get("code") or ""),)).fetchone()
+            pk = parse_pack(row["qty"], row["unit"], row["name"]) if row and not row["weighted"] else None
+            if not pk:
+                pk = parse_pack(None, None, he)
+            if pk:
+                size = fmt_amount(*pk)
+                amount, unit = round(qty * pk[0], 3), pk[1]
+        lines.append({"he": he, "code": it.get("code"), "qty": qty, "unit": "кг" if weight else "шт", "price": price,
+                      "unit_price": round(price / qty, 2) if qty else None,
+                      "amount": amount, "amount_unit": unit, "size": size})
+    names = _translate_names([l["he"] for l in lines]) if lines else {}
+    items = []
+    for l in lines:
+        ru = names.get(l["he"]) or ""
+        cat = vocab.category_of(ru) if ru else vocab.category_of(l["he"])
+        items.append({**l, "ru": ru, "category": cat, "food": cat in vocab.FOOD_CATEGORIES or cat == "Другое"})
+    result = {"id": stamp, "store": store_ru, "date": m.group(0) if m else datetime.date.today().isoformat(),
+              "total": to_float(d.get("total")), "items": items}
+    result["matches"] = receipt_matches(items)
+    meta_set("receipt_" + stamp, result)
+    return result
 
 
 def _pairzon_text(final_url):
