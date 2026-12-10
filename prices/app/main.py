@@ -540,6 +540,7 @@ _CYR = re.compile(r"[а-яё]", re.I)
 def ru_to_he(query):
     """Translate a Russian food query word by word. Returns (hebrew, unknown)."""
     text = query.lower().replace("ё", "е").strip()
+    text = re.sub(r"(?:номер|номеро?к|№|нр\.?)\s*(\d+)", r"מס \1", text)
     cyr = " ".join(w for w in text.split() if _CYR.search(w))
     whole = vocab.lookup(cyr) if cyr else None
     if whole:
@@ -573,7 +574,7 @@ def search(query, limit=15, manual_query=None):
             f"""SELECT i.*, s.name AS store_name, s.city AS store_city
                 FROM items i JOIN stores s ON s.chain=i.chain AND s.store_id=i.store_id
                 WHERE s.selected=1 AND {cond}
-                ORDER BY i.price LIMIT 2000""",
+                ORDER BY i.price LIMIT 8000""",
             params,
         ).fetchall()
         # SQLite LIKE ignores case only for ASCII, so match Cyrillic in Python.
@@ -623,8 +624,64 @@ def search(query, limit=15, manual_query=None):
                 "offers": [{"chain": row["store"], "store": row["store"], "price": row["price"], "updated": row["updated"]}],
             }
         )
-    result.sort(key=lambda p: p["best_price"])
+    qtok = tokens(query)
+    for prod in result:
+        if prod.get("manual"):
+            prod["match"] = 2
+            continue
+        rel = relevance(qtok, prod["name"])
+        prod["match"] = rel - (1 if rel and demoted(qtok, prod["name"]) else 0)
+    result = [p for p in result if p["match"] > 0]
+    # exact matches first; inside a group fresh/weighted goods first, then by price
+    result.sort(key=lambda p: (-p["match"], not p.get("weighted"), p["best_price"]))
     return result[:limit]
+
+
+
+# ---- relevance: whole-word matching for Hebrew item names ----
+HE_PREFIXES = "והבלמשכ"
+_TOKEN_RE = re.compile(r"[\w%]+", re.U)
+# Things that contain a food word but are not that food.
+DEMOTE_WORDS = ("בטעם", "צמחי", "צמחיים", "לכלב", "לכלבים", "לחתול", "לחתולים", "דוגלי", "מיאו", "פרמיו",
+                "ויסקס", "פריסקיז", "פדיגרי", "ציר", "אבקת מרק", "סויה")
+
+
+def tokens(text):
+    return [t for t in _TOKEN_RE.findall((text or "").replace("'", "").replace('"', "").lower()) if t]
+
+
+def word_matches(token, word):
+    if token.isdigit() or word.isdigit():
+        return token == word
+    if word == token:
+        return True
+    if len(word) == len(token) + 1 and word[0] in HE_PREFIXES and word[1:] == token:
+        return True
+    # plural/feminine endings (ים, ות, ה, ת) but not a different word (בקר vs בקרטון)
+    base = word[1:] if word[0] in HE_PREFIXES and word[1:].startswith(token) else word
+    return len(token) >= 3 and base.startswith(token) and len(base) - len(token) <= 2
+
+
+def name_has(token, words):
+    return any(word_matches(token, w) for w in words)
+
+
+def relevance(query_tokens, name):
+    """2 = every query word is a whole word in the name, 1 = the main word is, 0 = only substrings."""
+    words = tokens(name)
+    hits = [name_has(t, words) for t in query_tokens]
+    if all(hits):
+        return 2
+    main = [t for t in query_tokens if not t.isdigit() and t not in ("מס",)]
+    if main and name_has(main[0], words):
+        return 1
+    return 0
+
+
+def demoted(query_tokens, name):
+    words = tokens(name)
+    return any(d in (name or "") and not any(d.startswith(t) for t in query_tokens) for d in DEMOTE_WORDS) \
+        or any(w in ("לכלבים", "לחתולים") for w in words)
 
 
 DEFAULT_SETTINGS = {
@@ -651,13 +708,18 @@ def get_settings():
 
 
 def find(query, limit=20):
-    """Search for the UI: accepts Russian or Hebrew."""
+    """Search for the UI: accepts Russian or Hebrew. Returns exact matches and,
+    separately, related goods (same main word, e.g. other beef products)."""
     he, unknown = (ru_to_he(query) if _CYR.search(query) else (query, []))
-    results = search(he, limit, manual_query=query) if he else search("", limit)
     if not he and query.strip():
-        # Nothing translated: still look in manual (Russian) prices.
-        results = search(query, limit, manual_query=query)
-    return {"query": query, "hebrew": he, "unknown": unknown, "results": results}
+        found = search(query, 200, manual_query=query)
+    else:
+        found = search(he, 400, manual_query=query) if he else []
+    exact = [p for p in found if p["match"] >= 2]
+    related = [p for p in found if p["match"] < 2]
+    main_word = next((w for w in query.split() if _CYR.search(w)), None) or (he.split()[0] if he else query)
+    return {"query": query, "hebrew": he, "unknown": unknown, "results": exact[:limit],
+            "related": related[:40], "related_total": len(related), "main_word": main_word}
 
 
 def status():
@@ -943,10 +1005,16 @@ def jarvis_action(action, data):
     settings = get_settings()
     if action == "price":
         res = find(data.get("query", ""), 5)
-        return {"hebrew": res["hebrew"], "unknown": res["unknown"], "results": [
+        pack = lambda items: [  # noqa: E731
             {"name": p["name"], "size": f"{p.get('quantity') or ''} {p.get('unit') or ''}".strip(),
+             "by_weight": bool(p.get("weighted")),
              "offers": [f"{o['chain']} {o['price']:g} ₪" for o in p["offers"][:3]]}
-            for p in res["results"]]}
+            for p in items]
+        out = {"hebrew": res["hebrew"], "unknown": res["unknown"], "exact": pack(res["results"])}
+        if not res["results"]:
+            out["note"] = "точного совпадения нет, вот похожее"
+            out["similar"] = pack(res["related"][:5])
+        return out
     if action == "mania_price":
         return manual_set(data.get("name", ""), data.get("price"), data.get("unit") or "кг", data.get("store") or "Мания")
     if action == "cook":

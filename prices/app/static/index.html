@@ -272,7 +272,12 @@ $("sform").onsubmit = async (e) => {
     all.forEach((r) => {
       if (r.unknown.length) info += "Не знаю перевод: " + r.unknown.map(esc).join(", ") + " — попробуй на иврите. ";
       const head = parts.length > 1 ? `<div class="qhead">${esc(r.query)}${r.hebrew && r.hebrew !== r.query ? ` <span class="muted" dir="rtl">${esc(r.hebrew)}</span>` : ""}</div>` : "";
-      html += '<div class="card">' + head + (r.results.length ? r.results.map(renderProduct).join("") : '<div class="muted">ничего не нашлось</div>') + "</div>";
+      const rel = r.related || [];
+      let body = r.results.length ? r.results.map(renderProduct).join("")
+        : `<div class="muted">${rel.length ? "Точно такого не нашлось — посмотри похожее ниже." : "Ничего не нашлось."}</div>`;
+      if (rel.length) body += `<details ${r.results.length ? "" : "open"} style="margin-top:8px"><summary class="muted" style="cursor:pointer;padding:6px 0">Ещё товары, где есть «${esc(r.main_word || r.query)}» · ${r.related_total}</summary>` +
+        rel.map(renderProduct).join("") + (r.related_total > rel.length ? `<div class="muted">и ещё ${r.related_total - rel.length} — уточни запрос</div>` : "") + "</details>";
+      html += '<div class="card">' + head + body + "</div>";
     });
     if (parts.length === 1 && all[0].hebrew && all[0].hebrew !== parts[0]) info = "Ищу на иврите: <b dir=rtl>" + esc(all[0].hebrew) + "</b>. " + info;
     $("qinfo").innerHTML = info;
@@ -289,7 +294,7 @@ function renderProduct(p) {
     `<span class="price ${i === 0 && p.offers.length > 1 ? "best" : ""}">${money(o.price)}</span></div>`).join("");
   const more = p.offers.length > 4 ? `<div class="muted">и ещё ${p.offers.length - 4}</div>` : "";
   return `<div class="prod"><div class="pname">${esc(p.name)}</div>` +
-    `<div class="muted" style="text-align:right" dir="rtl">${esc(p.manufacturer || "")} ${esc(size)}${p.manual ? " · вручную" : ""}</div>` +
+    `<div class="muted" style="text-align:right" dir="rtl">${esc(p.manufacturer || "")} ${esc(size)}${p.weighted ? " · на развес, цена за кг" : ""}${p.manual ? " · вручную" : ""}</div>` +
     offers + more + "</div>";
 }
 function shortStore(name, chain) {
