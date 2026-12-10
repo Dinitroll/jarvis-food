@@ -1081,7 +1081,8 @@ def _ai_receipt(stamp, attachment=None, text=None):
     entity = ai_task_entity()
     instructions = RECEIPT_PROMPT
     if text:
-        instructions += "\n\nЧек пришёл ссылкой, вот текст страницы чека (иврит):\n" + text[:30000]
+        instructions += ("\n\nЧек пришёл ссылкой, вот его данные (названия на иврите). Если у строки указана фасовка по базе цен, "
+                         "amount = количество × фасовка (например 2 × 200 мл = 0.4 л):\n" + text[:30000])
     payload = {"task_name": f"receipt {stamp}", "instructions": instructions, "entity_id": entity}
     if attachment:
         payload["attachments"] = [attachment]
@@ -1160,6 +1161,9 @@ def recognize_receipt_url(url):
     url = match.group(0).rstrip(").,")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     body, ctype, final = _http_get(url)
+    pz = _pairzon_text(final)
+    if pz:
+        return _ai_receipt(stamp, text=pz)
     for _hop in range(2):
         if "pdf" in ctype or body[:4] == b"%PDF":
             return _ai_receipt(stamp, attachment=_save_receipt_file(stamp, body, "pdf"))
@@ -1178,6 +1182,49 @@ def recognize_receipt_url(url):
         body, ctype, final = _http_get(urllib.parse.urljoin(final, nxt))
     raise RuntimeError("страница чека открывается только в браузере — сделай скриншот чека и загрузи его как фото, "
                        "или пришли мне ссылку, посмотрю, как её прочитать")
+
+
+def _pack_by_code(code):
+    """Shelf pack of a barcode from the chains' price files: '1 кг', '200 мл', '12 шт'."""
+    if not code:
+        return None
+    from planner import parse_pack  # pylint: disable=import-outside-toplevel
+    with db() as conn:
+        row = conn.execute("SELECT name, qty, unit, weighted FROM items WHERE code=? LIMIT 1", (str(code),)).fetchone()
+    if not row or row["weighted"]:
+        return None
+    pk = parse_pack(row["qty"], row["unit"], row["name"])
+    return fmt_amount(*pk) if pk else None
+
+
+def _pairzon_text(final_url):
+    """Osher Ad (and other Pairzon) digital receipts: the page loads /v1.0/documents/<id>?p=<p> as JSON."""
+    parts = urllib.parse.urlparse(final_url)
+    if "pairzon.com" not in parts.netloc:
+        return None
+    q = urllib.parse.parse_qs(parts.query)
+    if not q.get("id"):
+        return None
+    api = f"{parts.scheme}://{parts.netloc}/v1.0/documents/{q['id'][0]}?p={q.get('p', [''])[0]}"
+    raw, _ct, _f = _http_get(api)
+    d = json.loads(raw.decode("utf-8", "replace"))
+    store = d.get("store") or {}
+    business = store.get("business") or {}
+    lines = [f"Сеть: {business.get('name') or ''}; филиал: {store.get('name') or ''}",
+             f"Дата: {d.get('date') or d.get('createdAt') or d.get('documentDate') or ''}",
+             f"Итого: {d.get('total') or d.get('totalAmount') or ''}",
+             "Товары (название | штрихкод | количество | вес кг | сумма | фасовка по базе цен):"]
+    for it in d.get("items") or []:
+        weight = it.get("weight")
+        extra = "; ".join(f"{a.get('key')}: {a.get('value')}" for a in it.get("additionalInfo") or [] if a.get("key"))
+        lines.append(" | ".join(str(x) for x in (
+            it.get("name") or "", it.get("code") or "", it.get("quantity") or "",
+            round(weight / 1000, 3) if weight else "", it.get("total") or it.get("price") or "",
+            _pack_by_code(it.get("code")) or "")) + (f"  ({extra})" if extra else ""))
+    pays = [f"{p.get('name')}: {p.get('amount')}" for p in d.get("payments") or []]
+    if pays:
+        lines.append("Оплаты и скидки: " + "; ".join(pays))
+    return "\n".join(lines)
 
 
 def receipt_matches(items):
@@ -2042,6 +2089,9 @@ class Handler(BaseHTTPRequestHandler):
                     log.exception("plan action failed")
                     return self._send(500, {"error": str(exc)})
                 return self._send(400, {"error": "неизвестное действие"})
+            if url.path == "/api/receipt/url" and data.get("debug") == "pz":
+                body, ctype, final = _http_get(data.get("url", ""))
+                return self._send(200, {"text": _pairzon_text(final)})
             if url.path == "/api/receipt/url" and data.get("debug"):
                 body, ctype, final = _http_get(data.get("url", ""))
                 text = body.decode("utf-8", "replace")
