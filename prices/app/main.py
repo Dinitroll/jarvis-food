@@ -833,6 +833,40 @@ def shopping_recipe(recipe):
 
 SUPERVISOR_TOKEN = None
 
+GROUP_NAMES = ("говядина, курица, фарш, рыба, сосиски, колбаса, яйца, молоко, творог, сыр, сметана, сливки, кефир, "
+               "рис, гречка, макароны, картошка, лук, морковь, свёкла, капуста, помидоры, огурцы, перец, чеснок, "
+               "горох, горошек, чечевица, грибы, мука, овсянка, хлеб, кабачок, фрукты, лимон, майонез, сухари, "
+               "зелень, томатная паста, солёные огурцы, сливочное масло, соль, масло, специи, сахар")
+
+
+def generate_recipe(name):
+    """Ask Home Assistant's AI Task (Claude) to write a recipe in our format and save it."""
+    need_ha()
+    settings = get_settings()
+    instructions = f"""Напиши домашний рецепт блюда «{name}» для семьи в Израиле: {settings.get('adults', 2)} взрослых и {settings.get('kids', 0)} детей.
+Кашрут не нужен. Продукты — из обычного израильского супермаркета (Ошер Ад, Хаци Хинам). Техника на кухне: {', '.join(settings.get('equipment') or ['плита'])}.
+Ответь ТОЛЬКО JSON-объектом без пояснений и без ```:
+{{"name": "название по-русски", "photo_q": "название блюда по-английски для поиска фото", "tags": ["суп" | "второе" | "завтрак" | "салат" | "выпечка"],
+"meals": ["breakfast" | "lunch" | "dinner"], "minutes": общее время в минутах, "servings": порций, "days": на сколько дней хватит семье (1 или 2),
+"equipment": ["плита", ...], "ingredients": [{{"name": "по-русски", "qty": число, "unit": "г | кг | мл | шт | ст. л. | ч. л. | пучок | по вкусу",
+"he": "1–2 слова на иврите, как товар называется на полке израильского супермаркета (например אורז, חזה עוף, גבינה צהובה); пусто для соли и специй",
+"group": "одно из: {GROUP_NAMES}", "main": true для основных продуктов, false для соли, масла, специй и мелочей}}],
+"steps": [{{"text": "шаг по-русски, коротко и понятно", "timer": минут ожидания в этом шаге или 0}}]}}"""
+    resp = HA.call_service("ai_task", "generate_data",
+                           {"task_name": f"recipe {name}", "instructions": instructions},
+                           return_response=True, timeout=120)
+    raw = (resp or {}).get("data")
+    if isinstance(raw, str):
+        text = raw.strip()
+        match = re.search(r"\{.*\}", text, re.S)
+        if not match:
+            raise RuntimeError("ИИ не вернул рецепт")
+        raw = json.loads(match.group(0))
+    if not isinstance(raw, dict):
+        raise RuntimeError("ИИ вернул что-то непонятное")
+    raw["ai"] = True
+    return BOOK.save_user(raw)
+
 
 def speech_to_text(wav, language="ru"):
     """Send a 16 kHz mono WAV to Home Assistant's STT (the same engine Jarvis uses)."""
@@ -903,6 +937,8 @@ def jarvis_action(action, data):
         return {"name": recipe["name"], "minutes": recipe["minutes"], "servings": recipe["servings"],
                 "ingredients": [f"{i['name']} {i['qty']} {i['unit']}".strip() for i in recipe["ingredients"]],
                 "steps": [s["text"] + (f" (таймер {s['timer']} мин)" if s.get("timer") else "") for s in recipe["steps"]]}
+    if action == "generate_recipe":
+        return BOOK.summary(generate_recipe(data.get("name", "")))
     if action == "recipes_list":
         return [r["name"] for r in BOOK.all()]
     if action == "add_recipe":
@@ -1112,6 +1148,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not recipe:
                     return self._send(404, {"error": "рецепт не найден"})
                 return self._send(200, {"added": shopping_recipe(recipe)})
+            if url.path == "/api/recipes/generate":
+                try:
+                    return self._send(200, BOOK.summary(generate_recipe((data.get("name") or "").strip())))
+                except Exception as exc:  # pylint: disable=broad-except
+                    log.exception("recipe generation failed")
+                    return self._send(502, {"error": str(exc)})
             if url.path == "/api/recipes":
                 try:
                     return self._send(200, BOOK.summary(BOOK.save_user(data)))

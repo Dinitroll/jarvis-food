@@ -116,6 +116,7 @@
       <div id="haveinfo" class="muted" style="margin-top:6px"></div>
     </div>
     <div id="suggest"></div>
+    <input id="rsearch" placeholder="🔍 Найти блюдо: ризотто, плов…" autocomplete="off" style="margin-bottom:10px">
     <div class="chips" id="rfilter"></div>
     <div class="grid" id="rgrid"></div>
   </div>
@@ -371,10 +372,29 @@ async function loadRecipes() {
   renderGrid();
 }
 $("rfilter").onclick = (e) => { if (e.target.dataset.t) { RFILTER = e.target.dataset.t; loadRecipes(); } };
+const norm = (t) => String(t || "").toLowerCase().replace(/ё/g, "е").trim();
 function renderGrid() {
-  const list = RECIPES.filter((r) => RFILTER === "все" || (RFILTER === "мои" ? r.user : (r.tags || []).includes(RFILTER)));
-  $("rgrid").innerHTML = list.map(rcard).join("") || '<div class="empty">Пусто</div>';
+  const q = norm($("rsearch").value);
+  const list = RECIPES.filter((r) => (q ? norm(r.name).includes(q) || q.split(/\s+/).every((w) => norm(r.name).includes(w))
+    : RFILTER === "все" || (RFILTER === "мои" ? r.user : (r.tags || []).includes(RFILTER))));
+  let html = list.map(rcard).join("");
+  if (q.length >= 3 && !list.some((r) => norm(r.name) === q)) {
+    html += `<div class="card" style="grid-column:1/-1">
+      <div>${list.length ? "Нет точно такого? " : ""}«${esc($("rsearch").value.trim())}» ${list.length ? "" : "нет в базе."}</div>
+      <button class="btn primary" style="width:100%;margin-top:8px" id="genbtn" onclick="generateRecipe()">✨ Создать рецепт с ИИ</button>
+      <div class="muted" style="margin-top:6px">Claude напишет рецепт под твою семью и технику, подберёт продукты из израильских магазинов и фото. Рецепт сохранится в «мои».</div></div>`;
+  }
+  $("rgrid").innerHTML = html || '<div class="empty">Пусто</div>';
 }
+$("rsearch").oninput = renderGrid;
+window.generateRecipe = async () => {
+  const name = $("rsearch").value.trim(); if (!name) return;
+  const b = $("genbtn"); b.disabled = true; b.textContent = "Claude пишет рецепт… секунд 20–40";
+  try {
+    const r = await api("api/recipes/generate", {method: "POST", body: JSON.stringify({name})});
+    $("rsearch").value = ""; await loadRecipes(); openRecipe(r.id); toast("Рецепт сохранён в «мои» ✓");
+  } catch (e) { b.disabled = false; b.textContent = "✨ Попробовать ещё раз"; toast("Не получилось: " + e.message); }
+};
 function rcard(r, extra = "") {
   return `<div class="rcard" onclick="openRecipe('${esc(r.id)}')"><img loading="lazy" src="${photoUrl(r.id)}" alt="" onerror="this.style.visibility='hidden'">` +
     `<div class="t">${esc(r.name)}</div><div class="m muted">${r.minutes} мин · ${r.days > 1 ? "на " + r.days + " дня" : r.servings + " порц."}${extra}</div></div>`;

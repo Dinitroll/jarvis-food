@@ -182,14 +182,14 @@ class HAClient:
             raise RuntimeError(result.get("error", {}).get("message", "request failed"))
         return result.get("result")
 
-    def call_service(self, domain, service, data=None, target=None, return_response=False):
+    def call_service(self, domain, service, data=None, target=None, return_response=False, timeout=30):
         payload = {"type": "call_service", "domain": domain, "service": service,
                    "service_data": data or {}}
         if target:
             payload["target"] = target
         if return_response:
             payload["return_response"] = True
-        result = self.request(payload)
+        result = self.request(payload, timeout=timeout)
         return (result or {}).get("response") if return_response else result
 
     def fire_event(self, event_type, data):
