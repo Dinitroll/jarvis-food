@@ -21,8 +21,28 @@ def product_name(name):
     clean = re.sub(r"\s+", " ", clean).strip(" ,.")
     if re.search(r"соку|консерв|маринов|солён|солен|копч|заморож|сушён|сушен", clean, re.I):
         return clean[:1].upper() + clean[1:]  # a different product than the fresh one
-    canon = vocab.canonical(clean) or vocab.best_name(clean)
-    return (canon or clean).capitalize()
+    canon = vocab.canonical(clean)
+    if not canon:
+        best = vocab.best_name(clean)
+        if best:
+            stems = [vocab._stem(w) for w in _norm(best).split()]  # pylint: disable=protected-access
+            extra = [w for w in _norm(clean).split() if not any(w.startswith(st) for st in stems)]
+            # 'Рис арборио' stays itself; 'Лук репчатый', 'Хлеб белый' become the plain product
+            if all(w in FILLERS or re.fullmatch(r"\d+%?", w) for w in extra):
+                canon = best
+    if canon:
+        # synonyms (хлеб / батон, яйца / яйцо) -> one name
+        he = vocab.PRODUCTS.get(canon)
+        canon = next((k for k, v in vocab.PRODUCTS.items() if v == he), canon) if he else canon
+        return canon.capitalize()
+    return clean[:1].upper() + clean[1:]
+
+
+FILLERS = {"к", "подаче", "репчатый", "репчатого", "белокочанная", "белокочанной", "болгарский", "болгарского",
+           "свежий", "свежая", "свежие", "свежего", "свежей", "тонкая", "тонкой", "твёрдый", "твердый", "на", "кости",
+           "без", "кости", "крупный", "крупная", "мелкий", "белый", "белая", "белого", "зелень", "длиннозёрный",
+           "длиннозерный", "колотый", "красная", "красный", "сладкий", "лопатка", "(лопатка)", "кочан", "головка",
+           "пучок", "свежей", "охлаждённое", "охлажденное", "домашний", "обычный", "простой"}
 
 MEAL_NAMES = {"breakfast": "Завтрак", "lunch": "Обед", "dinner": "Ужин"}
 DAY_NAMES = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
