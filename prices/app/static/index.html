@@ -94,6 +94,9 @@
     color: var(--text); font: inherit; padding: 10px 12px; cursor: pointer; }
   .acbox button:first-child { border-top: 0; }
   .acbox button:active { background: var(--chip); }
+  .cathead { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 2px; display: flex; gap: 6px; align-items: center; }
+  .cathead:first-child { margin-top: 0; }
+  .src { font-size: 12px; margin-left: 6px; padding: 1px 6px; border-radius: 8px; background: var(--accent-bg); color: var(--accent); white-space: nowrap; }
   .qhead { font-weight: 600; margin: 4px 0 2px; }
   .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
 </style>
@@ -142,7 +145,7 @@
   </div>
   <div class="card" id="shlist"><div class="empty">Загружаю…</div></div>
   <div class="row"><button class="btn" id="shclear">Убрать купленное сейчас</button></div>
-  <div class="muted" style="margin:8px 0 14px">Удалить пункт — долгое нажатие. Отмеченное купленным само уходит в историю на следующий день. Это тот же «Список покупок», что в Home Assistant и у Джарвиса.</div>
+  <div class="muted" style="margin:8px 0 14px">Удалить пункт — долгое нажатие. 📖 — добавлено из рецепта, 🗓 — из меню. Отмеченное купленным само уходит в историю на следующий день. Это тот же «Список покупок», что в Home Assistant и у Джарвиса.</div>
   <div class="card">
     <div style="font-weight:600;margin-bottom:6px">История покупок <span class="muted">· 30 дней</span></div>
     <div id="shhist"><div class="muted">Пока пусто</div></div>
@@ -486,14 +489,29 @@ window.startTimer = (btn, min) => {
 };
 
 // ---------- shopping ----------
+const CAT_ORDER = ["Овощи и фрукты", "Хлеб", "Молочное и яйца", "Мясо и рыба", "Крупы и бакалея", "Сладкое и напитки", "Химия и гигиена", "Другое"];
+const CAT_ICON = {"Овощи и фрукты": "🥕", "Хлеб": "🍞", "Молочное и яйца": "🥛", "Мясо и рыба": "🍗", "Крупы и бакалея": "🌾",
+  "Сладкое и напитки": "🍪", "Химия и гигиена": "🧴", "Другое": "🛒", "Куплено": "✓"};
+function shopRow(i) {
+  const src = i.source === "recipe" ? `<span class="src" title="Из рецепта: ${esc(i.source_name)}">📖 ${esc(i.source_name)}</span>`
+    : i.source === "menu" ? `<span class="src" title="Из меню">🗓 меню</span>` : "";
+  const desc = (i.description || "").replace(/\s*·?\s*(для|меню):.*$/, "").trim();
+  return `<div class="sitem ${i.status === "completed" ? "done" : ""}" data-uid="${esc(i.uid)}" data-name="${esc(i.summary)}">
+    <input type="checkbox" ${i.status === "completed" ? "checked" : ""} onchange="toggleItem('${esc(i.uid)}', this.checked)">
+    <div><div><span class="st">${esc(i.summary)}</span>${src}</div>${desc ? `<div class="muted">${esc(desc)}</div>` : ""}</div></div>`;
+}
 async function loadShopping(data) {
   try {
     const items = data || await api("api/shopping");
-    const open = items.filter((i) => i.status !== "completed"), done = items.filter((i) => i.status === "completed");
-    $("shlist").innerHTML = [...open, ...done].map((i) => `<div class="sitem ${i.status === "completed" ? "done" : ""}" data-uid="${esc(i.uid)}" data-name="${esc(i.summary)}">
-      <input type="checkbox" ${i.status === "completed" ? "checked" : ""} onchange="toggleItem('${esc(i.uid)}', this.checked)">
-      <div><div class="st">${esc(i.summary)}</div>${i.description ? `<div class="muted">${esc(i.description)}</div>` : ""}</div></div>`).join("")
-      || '<div class="empty">Список пуст</div>';
+    const groups = {};
+    for (const i of items) {
+      const key = i.status === "completed" ? "Куплено" : (i.category || "Другое");
+      (groups[key] = groups[key] || []).push(i);
+    }
+    const order = [...CAT_ORDER, "Куплено"].filter((k) => groups[k]);
+    $("shlist").innerHTML = order.map((k) =>
+      `<div class="cathead">${CAT_ICON[k] || ""} ${esc(k)} <span style="font-weight:400">· ${groups[k].length}</span></div>` + groups[k].map(shopRow).join("")
+    ).join("") || '<div class="empty">Список пуст</div>';
   } catch (e) { $("shlist").innerHTML = '<div class="empty">Нет связи с Home Assistant: ' + esc(e.message) + "</div>"; }
   loadHistory();
 }

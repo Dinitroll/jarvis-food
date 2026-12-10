@@ -736,6 +736,17 @@ def shopping_items():
     return (resp or {}).get(SHOP_ENTITY, {}).get("items", [])
 
 
+def enrich_items(items):
+    """Add category (for grouping) and source (recipe / menu) for the UI."""
+    for item in items:
+        item["category"] = vocab.category_of(item["summary"].split(" — ")[0])
+        desc = item.get("description") or ""
+        match = re.search(r"(для|меню):\s*(.+)$", desc)
+        item["source"] = ("menu" if match.group(1) == "меню" else "recipe") if match else None
+        item["source_name"] = match.group(2).strip() if match else None
+    return items
+
+
 def shopping_add(text, description=None):
     data = {"item": text}
     if description:
@@ -1069,7 +1080,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(404, {"error": "нет фото"})
                 return self._send_path(path, "image/jpeg")
             if url.path == "/api/shopping":
-                return self._send(200, shopping_items())
+                return self._send(200, enrich_items(shopping_items()))
             if url.path == "/api/stt_selftest":
                 import struct  # pylint: disable=import-outside-toplevel
                 pcm = b"".join(struct.pack("<h", 0) for _ in range(16000))
@@ -1172,7 +1183,7 @@ class Handler(BaseHTTPRequestHandler):
                     meta_set("done_seen", seen)
                 if data.get("clear_completed"):
                     shopping_housekeeping(clear_all_done=True)
-                return self._send(200, shopping_items())
+                return self._send(200, enrich_items(shopping_items()))
             if url.path == "/api/shopping/recipe":
                 recipe = BOOK.get(data.get("id", ""))
                 if not recipe:
