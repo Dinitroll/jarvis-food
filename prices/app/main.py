@@ -35,7 +35,7 @@ log = logging.getLogger("prices")
 CHAIN_NAMES = {"osherad": "Ошер Ад", "hazihinam": "Хаци Хинам"}
 
 DEFAULT_OPTIONS = {
-    "cities": ["ראשון לציון", "חולון"],
+    "cities": [],
     "osherad_store_ids": [],
     "hazihinam_store_ids": [],
     "refresh_hour": 3,

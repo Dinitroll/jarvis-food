@@ -11,9 +11,7 @@ boot: auto
 ports:
   8099/tcp: null
 options:
-  cities:
-    - "ראשון לציון"
-    - "חולון"
+  cities: []
   osherad_store_ids: []
   hazihinam_store_ids: []
   refresh_hour: 3
