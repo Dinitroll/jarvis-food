@@ -104,6 +104,9 @@
   .bar > div { height: 100%; background: var(--accent); }
   .pitem { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
   .pitem:first-child { border-top: 0; }
+  .qty { display: inline-flex; align-items: center; gap: 2px; }
+  .qty button { width: 28px; height: 28px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; font-size: 16px; cursor: pointer; }
+  .qty span { min-width: 54px; text-align: center; font-size: 14px; cursor: pointer; }
   .xbtn { border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; padding: 0 4px; }
   .left { font-size: 12px; padding: 1px 6px; border-radius: 8px; background: var(--chip); color: var(--muted); white-space: nowrap; }
   .left.soon { background: #fff3bf; color: #8a5a00; }
@@ -183,11 +186,11 @@
   <div class="card" id="spend"></div>
   <div class="card">
     <form id="pform" class="row">
-      <input id="padd" placeholder="Есть дома: рис, гречка…" autocomplete="off">
+      <input id="padd" placeholder="Есть дома: картошка 2 кг, молоко 1 л…" autocomplete="off">
       <button type="button" class="mic" id="pmic" aria-label="Сказать голосом">🎤</button>
       <button class="btn primary" style="flex:none">+</button>
     </form>
-    <div id="pinfo" class="muted" style="margin-top:6px">Сюда само попадает то, что отмечено купленным, и то, что распознано в чеке.</div>
+    <div id="pinfo" class="muted" style="margin-top:6px">Сюда само попадает то, что отмечено купленным, и то, что распознано в чеке. Количество: «картошка 2 кг», «вода 6 бутылок», «яйца 10».</div>
   </div>
   <button class="btn primary" style="width:100%;margin-bottom:12px" id="pcook">🍳 Что приготовить из того, что есть</button>
   <div id="psuggest"></div>
@@ -864,15 +867,36 @@ async function loadPantry(data) {
       <div class="bar"><div style="width:${pct}%;${pct >= 100 ? "background:var(--danger)" : ""}"></div></div>
       ${sp.receipts.length ? `<div class="muted" style="margin-top:6px">${sp.receipts.map((r) => esc(r.store || "чек") + " " + money(r.total)).join(" · ")}</div>` : '<div class="muted" style="margin-top:6px">Пока ни одного чека — сфоткай во вкладке «Покупки».</div>'}`;
     const groups = {};
+    window.PITEMS = Object.fromEntries(d.items.map((i) => [i.id, i]));
     d.items.forEach((i) => (groups[i.category] = groups[i.category] || []).push(i));
     const order = CAT_ORDER.filter((k) => groups[k]);
     $("plist").innerHTML = order.map((k) => `<div class="cathead">${CAT_ICON[k] || ""} ${esc(k)} <span style="font-weight:400">· ${groups[k].length}</span></div>` +
-      groups[k].map((i) => `<div class="pitem"><span>${esc(i.name)}${i.qty ? ` <span class="muted">${esc(i.qty)}</span>` : ""}</span>
-        <span>${i.days_left != null && i.days_left < 30 ? `<span class="left ${i.days_left <= 2 ? "soon" : ""}">${i.days_left <= 0 ? "сегодня" : "ещё " + i.days_left + " дн."}</span>` : ""}
-        <button class="xbtn" onclick="pantryRemove(${i.id})" aria-label="Закончилось">×</button></span></div>`).join("")).join("")
+      groups[k].map((i) => `<div class="pitem"><span>${esc(i.name)}${i.days_left != null && i.days_left < 30 ? ` <span class="left ${i.days_left <= 2 ? "soon" : ""}">${i.days_left <= 0 ? "сегодня" : "ещё " + i.days_left + " дн."}</span>` : ""}</span>
+        <span style="display:flex;align-items:center;gap:4px">
+          ${i.amount != null ? `<span class="qty"><button onclick="pantryStep(${i.id}, ${i.amount}, -${i.step}, '${i.unit}')" aria-label="Меньше">−</button>
+            <span onclick="pantryEdit(${i.id})">${esc(i.amount_text)}</span>
+            <button onclick="pantryStep(${i.id}, ${i.amount}, ${i.step}, '${i.unit}')" aria-label="Больше">+</button></span>`
+            : `<button class="btn" style="padding:3px 8px;font-size:13px" onclick="pantryEdit(${i.id})">сколько?</button>`}
+          <button class="xbtn" onclick="pantryRemove(${i.id})" aria-label="Закончилось">×</button></span></div>`).join("")).join("")
       || '<div class="empty">Пока пусто. Отметь покупки купленными или сфоткай чек.</div>';
   } catch (e) { $("plist").innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + "</div>"; }
 }
+window.pantryStep = async (id, amount, step, unit) => {
+  const v = Math.round((amount + step) * 1000) / 1000;
+  loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({set: id, amount: Math.max(0, v), unit})}));
+  if (v <= 0) toast("Закончилось — убрано");
+};
+window.pantryEdit = async (id) => {
+  const it = (window.PITEMS || {})[id] || {}; const amount = it.amount, unit = it.unit || "", name = it.name || "";
+  const hint = unit ? `${amount} ${unit}` : "например: 2 кг, 1.5 л, 6 шт";
+  const t = prompt(`Сколько «${name}» дома? (${hint})`, unit ? String(amount).replace(".", ",") + " " + unit : "");
+  if (t === null) return;
+  const m = t.replace(",", ".").match(/([\d.]+)\s*(кг|г|гр|л|мл|шт|бут\S*|бан\S*|пач\S*|уп\S*)?/i);
+  if (!m) { toast("Не понял количество"); return; }
+  let v = parseFloat(m[1]), u = (m[2] || unit || "шт").toLowerCase();
+  if (u === "г" || u === "гр") { v /= 1000; u = "кг"; } else if (u === "мл") { v /= 1000; u = "л"; } else if (!["кг", "л"].includes(u)) u = "шт";
+  loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({set: id, amount: v, unit: u})}));
+};
 window.pantryRemove = async (id) => { loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({remove: id})})); toast("Убрано"); };
 $("pform").onsubmit = async (e) => {
   e.preventDefault(); hideAc();

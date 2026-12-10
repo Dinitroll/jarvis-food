@@ -950,7 +950,12 @@ RECEIPT_PROMPT = """Это фото кассового чека из израи�
  "date": "YYYY-MM-DD или пусто", "total": итог к оплате числом,
  "items": [{"he": "строка товара как на чеке", "ru": "нормальное короткое название по-русски в именительном падеже, например «Молоко 3%», «Куриное филе», «Огурцы»",
             "qty": количество числом, "unit": "шт" или "кг", "price": итоговая сумма строки после скидок числом,
-            "unit_price": цена за кг или за штуку числом или null}]}
+            "unit_price": цена за кг или за штуку числом или null,
+            "amount": сколько продукта пришло домой числом, "amount_unit": "кг" | "л" | "шт",
+            "size": "объём или вес одной штуки, например «1.5 л», «500 г», или null"}]}
+Правила для amount: весовое (овощи, фрукты, мясо на развес) — в кг; молоко, кефир, сливки, масло, соки в пакетах — в литрах
+(2 пакета по 1 л = 2 л); вода, газировка, пиво, вино и всё в бутылках и банках — в штуках (amount = число бутылок, size = объём одной);
+яйца — в штуках (лоток 12 = 12); хлеб, пита, лаваш — в штуках; фасованные крупы, мука, сахар, творог, сыр, фарш в упаковке — в кг (по весу упаковки).
 Не включай в items пакеты, залог за бутылки, строки скидок (вычти скидку из цены товара), итоги, налоги и способ оплаты.
 Если строка неразборчива — всё равно добавь её с he и ru="?"."""
 
@@ -995,7 +1000,12 @@ def confirm_receipt(data):
     for it in items:
         name = it.get("ru") if it.get("ru") and it["ru"] != "?" else it.get("he")
         qty = f"{it.get('qty') or ''} {it.get('unit') or ''}".strip()
-        if PANTRY.add(name, qty=qty, source=f"чек {store}".strip(), price=to_float(it.get("price"))):
+        amount = to_float(it.get("amount"))
+        unit = it.get("amount_unit") if it.get("amount_unit") in ("кг", "л", "шт") else None
+        if amount is None or unit is None:
+            amount, unit = None, None
+        if PANTRY.add(name, qty="" if amount is not None else qty, source=f"чек {store}".strip(),
+                      price=to_float(it.get("price")), amount=amount, unit=unit, size=it.get("size") if unit == "шт" else None):
             to_pantry.append(name)
         if "мани" in store.lower() and it.get("ru") and it["ru"] != "?":
             unit = it.get("unit") or "шт"
@@ -1236,13 +1246,13 @@ def jarvis_action(action, data):
     if action == "pantry":
         items = PANTRY.items()
         sp = spending()
-        return {"at_home": [f"{i['name']}" + (f" ({i['qty']})" if i.get("qty") else "") +
+        return {"at_home": [f"{i['name']}" + (f" — {i['amount_text']}" if i.get("amount_text") else "") +
                             (f", осталось ~{i['days_left']} дн." if i.get("days_left") is not None and i["days_left"] < 4 else "")
                             for i in items],
                 "spent_this_week": f"{sp['spent']} из {sp['budget']} ₪ с {sp['since']}"}
     if action == "pantry_add":
         names = [n.strip() for n in re.split(r"[,;]", data.get("names", "")) if n.strip()]
-        return {"added": [n for n in names if PANTRY.add(n, source="Джарвис")]}
+        return {"updated": [PANTRY.update_by_text(n) for n in names]}
     if action == "pantry_remove":
         names = [n.strip() for n in re.split(r"[,;]", data.get("names", "")) if n.strip()]
         return {"removed": PANTRY.remove_names(names)}
@@ -1493,6 +1503,8 @@ class Handler(BaseHTTPRequestHandler):
                         PANTRY.add(name, source="вручную")
                 if data.get("remove"):
                     PANTRY.remove(data["remove"])
+                if data.get("set"):
+                    PANTRY.set_amount(data["set"], to_float(data.get("amount")), data.get("unit"))
                 if data.get("used"):
                     PANTRY.remove_names(data["used"] if isinstance(data["used"], list) else [data["used"]])
                 return self._send(200, {"items": PANTRY.items(), "spending": spending()})

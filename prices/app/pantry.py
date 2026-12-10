@@ -19,6 +19,65 @@ LONGER = {"яйца": 21, "сыр": 21, "сливочное масло": 30, "к
 FROZEN_WORDS = ("заморож", "קפוא", "frozen")
 
 
+UNIT_WORDS = [
+    (r"килограмм\w*|кило\b|кг\b", "кг", 1.0), (r"грамм\w*|гр\b|г\b", "кг", 0.001),
+    (r"литр\w*|л\b", "л", 1.0), (r"миллилитр\w*|мл\b", "л", 0.001),
+    (r"бутыл\w*|банк\w*|пачк\w*|упаков\w*|упак\b|пакет\w*|штук\w*|шт\b|яиц|яйц\w*|буханк\w*|кочан\w*|пучк\w*|пучок", "шт", 1.0),
+]
+STEP = {"кг": 0.5, "л": 0.5, "шт": 1}
+
+
+def parse_amount(text):
+    """'Картошка 2 кг' -> ('Картошка', 2.0, 'кг'); 'пол литра молока' -> ('молока', 0.5, 'л')."""
+    text = (text or "").strip()
+    low = text.lower().replace(",", ".")
+    for half, unit in (("полкило", "кг"), ("пол кило", "кг"), ("пол литра", "л"), ("пол-литра", "л"), ("полтора литра", "л")):
+        if half in low:
+            amount = 1.5 if "полтора" in half else 0.5
+            name = re.sub(re.escape(half), "", low).strip(" ,.-—")
+            return name or text, amount, unit
+    match = re.search(r"(?<![\w.])(\d+(?:\.\d+)?)(?!\s*%|\d)\s*(" + "|".join(p for p, _, _ in UNIT_WORDS) + r")?", low)
+    if not match:
+        return text, None, None
+    number = float(match.group(1))
+    unit, factor = "шт", 1.0
+    if match.group(2):
+        for pattern, u, f in UNIT_WORDS:
+            if re.fullmatch(pattern, match.group(2)):
+                unit, factor = u, f
+                break
+    name = (text[: match.start()] + text[match.end():]).strip(" ,.-—×x")
+    return name or text, round(number * factor, 3), unit
+
+
+def to_unit(amount, unit, target):
+    """Convert a recipe amount to the pantry unit; None when not comparable."""
+    if amount is None:
+        return None
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        return None
+    unit = (unit or "").strip().lower()
+    table = {"кг": ("кг", 1), "г": ("кг", 0.001), "л": ("л", 1), "мл": ("л", 0.001), "шт": ("шт", 1),
+             "зубчика": ("шт", 0.1), "головка": ("шт", 1), "пучок": ("шт", 1), "пучка": ("шт", 1),
+             "кочан": ("шт", 1), "банка": ("шт", 1), "ломтика": ("шт", 0.1), "ломтиков": ("шт", 0.1)}
+    base = table.get(unit)
+    if not base or base[0] != target:
+        return None
+    return amount * base[1]
+
+
+def fmt_amount(amount, unit):
+    if amount is None:
+        return ""
+    if unit == "кг" and amount < 1:
+        return f"{round(amount * 1000):g} г"
+    if unit == "л" and amount < 1:
+        return f"{round(amount * 1000):g} мл"
+    return f"{round(amount, 2):g} {unit}"
+
+
 class Pantry:
     def __init__(self, db, lock):
         self.db = db
@@ -29,11 +88,17 @@ class Pantry:
                 CREATE TABLE IF NOT EXISTS pantry (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, qty TEXT, category TEXT,
                     source TEXT, price REAL, added_at TEXT, expires_at TEXT);
+                CREATE TABLE IF NOT EXISTS receipts_dummy (x INTEGER);
                 CREATE TABLE IF NOT EXISTS receipts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, store TEXT, bought_at TEXT, total REAL,
                     items TEXT, created_at TEXT);
                 """
             )
+            for col in ("amount REAL", "unit TEXT", "size TEXT"):
+                try:
+                    conn.execute(f"ALTER TABLE pantry ADD COLUMN {col}")
+                except Exception:  # pylint: disable=broad-except
+                    pass
 
     @staticmethod
     def _shelf(name, category):
@@ -45,8 +110,17 @@ class Pantry:
             return next(v for k, v in LONGER.items() if _norm(k) == _norm(canon))
         return SHELF_DAYS.get(category, 14)
 
-    def add(self, name, qty="", source="manual", price=None, when=None):
-        name = re.sub(r"\s+", " ", (name or "").split(" — ")[0]).strip()
+    def add(self, name, qty="", source="manual", price=None, when=None, amount=None, unit=None, size=None):
+        """Add food. Amount comes from explicit amount/unit, or from 'qty' / the name ('картошка 2 кг').
+        If the product is already at home, the amounts add up."""
+        name = re.sub(r"\s+", " ", (name or "")).strip()
+        if " — " in name:
+            name, qty = name.split(" — ", 1)
+        if amount is None:
+            parsed_name, amount, unit = parse_amount(f"{name} {qty or ''}")
+            if amount is not None:
+                name = parsed_name
+        name = name.strip()
         if not name:
             return None
         category = vocab.category_of(name)
@@ -55,21 +129,51 @@ class Pantry:
         canon = vocab.canonical(name)
         if canon:
             name = canon.capitalize()
+        else:
+            name = name[:1].upper() + name[1:]
         when = when or datetime.datetime.now()
         expires = when + datetime.timedelta(days=self._shelf(name, category))
         with self.lock, self.db() as conn:
-            # same product already at home: refresh it instead of a duplicate row
-            row = conn.execute("SELECT id FROM pantry WHERE lower(name)=lower(?)", (name,)).fetchone()
+            row = conn.execute("SELECT id, amount, unit FROM pantry WHERE lower(name)=lower(?)", (name,)).fetchone()
             if row:
-                conn.execute("UPDATE pantry SET qty=?, source=?, price=COALESCE(?, price), added_at=?, expires_at=? WHERE id=?",
-                             (qty, source, price, when.isoformat(timespec="seconds"),
+                new_amount, new_unit = amount, unit
+                if amount is not None and row["amount"] is not None and row["unit"] == unit:
+                    new_amount = row["amount"] + amount
+                elif amount is None:
+                    new_amount, new_unit = row["amount"], row["unit"]
+                conn.execute("UPDATE pantry SET amount=?, unit=?, size=COALESCE(?, size), source=?, price=COALESCE(?, price),"
+                             " added_at=?, expires_at=? WHERE id=?",
+                             (new_amount, new_unit, size, source, price, when.isoformat(timespec="seconds"),
                               expires.isoformat(timespec="seconds"), row["id"]))
                 return row["id"]
             cur = conn.execute(
-                "INSERT INTO pantry(name, qty, category, source, price, added_at, expires_at) VALUES (?,?,?,?,?,?,?)",
-                (name, qty, category, source, price, when.isoformat(timespec="seconds"),
-                 expires.isoformat(timespec="seconds")))
+                "INSERT INTO pantry(name, qty, category, source, price, added_at, expires_at, amount, unit, size)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (name, "", category, source, price, when.isoformat(timespec="seconds"),
+                 expires.isoformat(timespec="seconds"), amount, unit, size))
             return cur.lastrowid
+
+    def set_amount(self, item_id, amount, unit=None):
+        with self.lock, self.db() as conn:
+            if amount is not None and float(amount) <= 0:
+                conn.execute("DELETE FROM pantry WHERE id=?", (item_id,))
+                return
+            if unit:
+                conn.execute("UPDATE pantry SET amount=?, unit=? WHERE id=?", (amount, unit, item_id))
+            else:
+                conn.execute("UPDATE pantry SET amount=? WHERE id=?", (amount, item_id))
+
+    def update_by_text(self, text, source="Джарвис"):
+        """'молоко 0.5 л' -> set if at home, add otherwise."""
+        name, amount, unit = parse_amount(text)
+        target = _norm(vocab.canonical(name) or name)
+        for it in self.items():
+            if _norm(it["name"]).startswith(target[:5]) or target.startswith(_norm(it["name"])[:5]):
+                if amount is not None:
+                    self.set_amount(it["id"], amount, unit)
+                return it["name"]
+        self.add(name, source=source, amount=amount, unit=unit)
+        return name
 
     def remove(self, item_id):
         with self.lock, self.db() as conn:
@@ -99,6 +203,8 @@ class Pantry:
             except (TypeError, ValueError):
                 left = None
             r["days_left"] = left
+            r["amount_text"] = fmt_amount(r.get("amount"), r.get("unit")) + (f" × {r['size']}" if r.get("size") else "")
+            r["step"] = STEP.get(r.get("unit"), 1)
         return rows
 
     def expire(self):
@@ -107,18 +213,33 @@ class Pantry:
             return conn.execute("DELETE FROM pantry WHERE expires_at < ?", (now,)).rowcount
 
     def text(self):
-        return ", ".join(i["name"] for i in self.items())
+        return ", ".join(i["name"] for i in self.items() if i.get("amount") is None or i["amount"] > 0)
 
-    def cooked(self, recipe):
-        """Write off the main fresh ingredients of a cooked recipe."""
-        main = {i.get("group") for i in recipe.get("ingredients") or [] if i.get("main")}
-        gone = []
-        for it in self.items():
-            groups, _ = parse_have(it["name"])
-            if groups & main and it["category"] not in ("Крупы и бакалея",):
-                self.remove(it["id"])
-                gone.append(it["name"])
-        return gone
+    def cooked(self, recipe, portions_factor=1.0):
+        """Write off what the recipe used: subtract its amounts where units match;
+        a product without a known amount is removed as before."""
+        log = []
+        items = self.items()
+        for ing in recipe.get("ingredients") or []:
+            if not ing.get("main") and ing.get("group") not in ("яйца", "сыр", "сметана", "сливки", "молоко"):
+                continue
+            for it in items:
+                groups, _ = parse_have(it["name"])
+                if ing.get("group") not in groups or it["category"] == "Крупы и бакалея" and it.get("amount") is None:
+                    continue
+                if it.get("amount") is None:
+                    self.remove(it["id"])
+                    log.append(it["name"])
+                else:
+                    used = to_unit(ing.get("qty"), ing.get("unit"), it.get("unit"))
+                    if used is None:
+                        continue
+                    left = round(it["amount"] - used * portions_factor, 3)
+                    self.set_amount(it["id"], left)
+                    log.append(f"{it['name']} −{fmt_amount(used * portions_factor, it['unit'])}" + ("" if left > 0 else " (закончилось)"))
+                    it["amount"] = left
+                break
+        return log
 
     # ---------------- receipts ----------------
     def save_receipt(self, store, bought_at, total, items):
