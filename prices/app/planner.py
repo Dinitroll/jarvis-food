@@ -99,6 +99,11 @@ def parse_pack(qty, unit_text, name=""):
     return None
 
 
+# staples where the shelf has many odd packs (sachets, gift boxes)
+PACK_OVERRIDES = {"סוכר": (1.0, "кг"), "מלח": (1.0, "кг"), "קמח": (1.0, "кг"), "כוסמת": (1.0, "кг"),
+                  "שמן קנולה": (1.0, "л"), "שמן חמניות": (1.0, "л"), "שמן זית": (0.75, "л")}
+
+
 def pack_label(size, unit):
     return fmt_amount(size, unit)
 
@@ -117,6 +122,13 @@ class Planner:
         """The usual pack of a product in the user's stores, from the price files:
         {'size', 'unit', 'label'}; None when it is sold by weight or unknown."""
         if not hebrew:
+            return None
+        if hebrew in PACK_OVERRIDES:
+            size, unit = PACK_OVERRIDES[hebrew]
+            return {"size": size, "unit": unit, "label": pack_label(size, unit)}
+        # fresh vegetables and fruit are bought by weight
+        ru = next((k for k, v in vocab.PRODUCTS.items() if v == hebrew), None)
+        if ru and vocab.CATEGORY.get(ru) == "Овощи и фрукты":
             return None
         if hebrew in self._pack_cache:
             return self._pack_cache[hebrew]
