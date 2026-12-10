@@ -42,6 +42,29 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("prices")
 
 CHAIN_NAMES = {"osherad": "Ошер Ад", "hazihinam": "Хаци Хинам"}
+# Store icons: the chains' own site icons, fetched at run time for display only.
+CHAIN_SITES = {"osherad": "osherad.co.il", "hazihinam": "hazi-hinam.co.il",
+               "mania": os.environ.get("MANIA_SITE", "")}
+CHAIN_BY_NAME = {"Ошер Ад": "osherad", "Хаци Хинам": "hazihinam", "Мания": "mania"}
+
+
+def chain_logo(chain):
+    site = CHAIN_SITES.get(chain)
+    path = os.path.join(DATA_DIR, "logos", chain + ".png")
+    if os.path.exists(path):
+        return path
+    if not site:
+        return None
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        data = http_get(f"https://www.google.com/s2/favicons?domain={site}&sz=64", timeout=20)
+    except Exception:  # pylint: disable=broad-except
+        return None
+    if len(data) < 200:
+        return None
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return path
 
 DEFAULT_OPTIONS = {
     "cities": [],
@@ -1162,6 +1185,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_path(path, "image/jpeg")
             if url.path == "/api/shopping":
                 return self._send(200, enrich_items(shopping_items()))
+            if url.path == "/api/logo":
+                chain = qs.get("chain", "")
+                chain = CHAIN_BY_NAME.get(chain, chain)
+                path = chain_logo(chain)
+                if not path:
+                    return self._send(404, {"error": "нет значка"})
+                return self._send_path(path, "image/png")
             if url.path == "/api/stt_selftest":
                 import struct  # pylint: disable=import-outside-toplevel
                 pcm = b"".join(struct.pack("<h", 0) for _ in range(16000))
