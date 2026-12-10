@@ -91,6 +91,9 @@ def init_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT, store TEXT, name TEXT,
                 price REAL, unit TEXT, updated TEXT);
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE IF NOT EXISTS purchases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, summary TEXT, description TEXT,
+                bought_at TEXT, archived_at TEXT);
             """
         )
 
@@ -733,6 +736,81 @@ def shopping_add(text, description=None):
     HA.call_service("todo", "add_item", data, {"entity_id": SHOP_ENTITY})
 
 
+HISTORY_DAYS = 30
+_shop_lock = threading.Lock()
+
+
+def _done_time(item, seen):
+    """When an item was ticked: HA's own 'completed' if it has one, else when we first saw it ticked."""
+    stamp = item.get("completed") or seen.get(item["uid"])
+    if not stamp:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt
+
+
+def archive_items(items, seen):
+    """Save ticked items to purchase history, then remove them from the HA list."""
+    if not items:
+        return 0
+    now = now_iso()
+    with _db_lock, db() as conn:
+        conn.executemany(
+            "INSERT INTO purchases(summary, description, bought_at, archived_at) VALUES (?,?,?,?)",
+            [(i["summary"], i.get("description") or "",
+              (_done_time(i, seen) or datetime.datetime.now()).isoformat(timespec="seconds"), now) for i in items],
+        )
+    HA.call_service("todo", "remove_item", {"item": [i["uid"] for i in items]}, {"entity_id": SHOP_ENTITY})
+    return len(items)
+
+
+def shopping_housekeeping(clear_all_done=False):
+    """Remember when items get ticked; move items ticked before today to history;
+    drop history older than 30 days."""
+    need_ha()
+    with _shop_lock:
+        items = shopping_items()
+        seen = meta_get("done_seen", {}) or {}
+        now = datetime.datetime.now()
+        done = [i for i in items if i.get("status") == "completed"]
+        for item in done:
+            seen.setdefault(item["uid"], now.isoformat(timespec="seconds"))
+        today = now.date()
+        to_archive = [i for i in done if clear_all_done or ((_done_time(i, seen) or now).date() < today)]
+        archived = archive_items(to_archive, seen)
+        live = {i["uid"] for i in items} - {i["uid"] for i in to_archive}
+        seen = {uid: ts for uid, ts in seen.items() if uid in live and uid in {i["uid"] for i in done}}
+        meta_set("done_seen", seen)
+        cutoff = (now - datetime.timedelta(days=HISTORY_DAYS)).isoformat(timespec="seconds")
+        with _db_lock, db() as conn:
+            conn.execute("DELETE FROM purchases WHERE bought_at < ?", (cutoff,))
+        return archived
+
+
+def shopping_history():
+    with db() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, summary, description, bought_at FROM purchases ORDER BY bought_at DESC, id DESC")]
+
+
+def shopping_janitor():
+    time.sleep(20)
+    while True:
+        try:
+            if HA is not None and HA.connected.is_set():
+                moved = shopping_housekeeping()
+                if moved:
+                    log.info("Moved %d bought items to history", moved)
+        except Exception:  # pylint: disable=broad-except
+            log.exception("shopping housekeeping failed")
+        time.sleep(300)
+
+
 def shopping_recipe(recipe):
     open_items = {i["summary"].split(" — ")[0].lower() for i in shopping_items() if i.get("status") == "needs_action"}
     added = []
@@ -792,6 +870,10 @@ def jarvis_action(action, data):
                 settings[key] = value
         meta_set("settings", settings)
         return settings
+    if action == "history":
+        days = int(data.get("days") or 7)
+        since = (datetime.datetime.now() - datetime.timedelta(days=days)).isoformat(timespec="seconds")
+        return [f"{h['bought_at'][:10]}: {h['summary']}" for h in shopping_history() if h["bought_at"] >= since]
     if action == "status":
         st = status()
         return {"last_ok": st["last_ok"], "items": st["items_total"],
@@ -888,6 +970,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_path(path, "image/jpeg")
             if url.path == "/api/shopping":
                 return self._send(200, shopping_items())
+            if url.path == "/api/shopping/history":
+                return self._send(200, shopping_history())
             if url.path == "/api/search":
                 return self._send(200, search(qs.get("q", ""), int(qs.get("limit", 15))))
             if url.path == "/api/stores":
@@ -945,8 +1029,14 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("uid"):
                     HA.call_service("todo", "update_item", {"item": data["uid"], "status": data.get("status", "completed")},
                                     {"entity_id": SHOP_ENTITY})
+                if data.get("remove"):
+                    HA.call_service("todo", "remove_item", {"item": data["remove"]}, {"entity_id": SHOP_ENTITY})
+                if data.get("uid") and data.get("status") == "completed":
+                    seen = meta_get("done_seen", {}) or {}
+                    seen[data["uid"]] = now_iso()
+                    meta_set("done_seen", seen)
                 if data.get("clear_completed"):
-                    HA.call_service("todo", "remove_completed_items", {}, {"entity_id": SHOP_ENTITY})
+                    shopping_housekeeping(clear_all_done=True)
                 return self._send(200, shopping_items())
             if url.path == "/api/shopping/recipe":
                 recipe = BOOK.get(data.get("id", ""))
@@ -990,6 +1080,7 @@ def main():
     if token:
         HA = HAClient(token, on_event=on_jarvis_event, event_type="jarvis_food_request")
         threading.Thread(target=HA.run_forever, daemon=True).start()
+        threading.Thread(target=shopping_janitor, daemon=True).start()
     else:
         log.warning("No SUPERVISOR_TOKEN: shopping list and Jarvis are off")
     threading.Thread(target=scheduler, daemon=True).start()

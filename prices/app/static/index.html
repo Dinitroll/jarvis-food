@@ -75,6 +75,14 @@
   .sitem { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); }
   .sitem:first-child { border-top: 0; }
   .sitem input { width: 22px; height: 22px; flex: none; margin-top: 2px; }
+  .sitem { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; transition: background .15s; border-radius: 8px; }
+  .sitem.press { background: var(--chip); }
+  .hday { font-size: 13px; color: var(--muted); margin: 10px 0 2px; }
+  .hday:first-child { margin-top: 0; }
+  .hitem { padding: 4px 0; font-size: 14px; display: flex; justify-content: space-between; gap: 8px; }
+  .hitem button { border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; flex: none; }
+  .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: flex-end; justify-content: center; z-index: 8; }
+  .sheet > div { background: var(--card); width: 100%; max-width: 640px; border-radius: 16px 16px 0 0; padding: 16px; }
   .sitem.done .st { text-decoration: line-through; color: var(--muted); }
   .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
 </style>
@@ -118,8 +126,12 @@
     </form>
   </div>
   <div class="card" id="shlist"><div class="empty">Загружаю…</div></div>
-  <div class="row"><button class="btn" id="shclear">Убрать купленное</button></div>
-  <div class="muted" style="margin-top:8px">Это тот же «Список покупок», что в Home Assistant: Джарвис и приложение HA видят его же.</div>
+  <div class="row"><button class="btn" id="shclear">Убрать купленное сейчас</button></div>
+  <div class="muted" style="margin:8px 0 14px">Удалить пункт — долгое нажатие. Отмеченное купленным само уходит в историю на следующий день. Это тот же «Список покупок», что в Home Assistant и у Джарвиса.</div>
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:6px">История покупок <span class="muted">· 30 дней</span></div>
+    <div id="shhist"><div class="muted">Пока пусто</div></div>
+  </div>
 </section>
 
 <section id="prices">
@@ -193,6 +205,10 @@
 </section>
 
 </main>
+<div class="sheet" id="sheet" style="display:none" onclick="if(event.target===this)closeSheet()"><div>
+  <div id="sheettext" style="font-size:16px;margin-bottom:12px"></div>
+  <div class="row"><button class="btn" onclick="closeSheet()">Отмена</button><button class="btn primary" id="sheetok" style="background:var(--danger);border-color:var(--danger)">Удалить</button></div>
+</div></div>
 <div class="toast" id="toast"></div>
 <script>
 const DAYS = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
@@ -428,12 +444,27 @@ async function loadShopping(data) {
   try {
     const items = data || await api("api/shopping");
     const open = items.filter((i) => i.status !== "completed"), done = items.filter((i) => i.status === "completed");
-    $("shlist").innerHTML = [...open, ...done].map((i) => `<div class="sitem ${i.status === "completed" ? "done" : ""}">
+    $("shlist").innerHTML = [...open, ...done].map((i) => `<div class="sitem ${i.status === "completed" ? "done" : ""}" data-uid="${esc(i.uid)}" data-name="${esc(i.summary)}">
       <input type="checkbox" ${i.status === "completed" ? "checked" : ""} onchange="toggleItem('${esc(i.uid)}', this.checked)">
       <div><div class="st">${esc(i.summary)}</div>${i.description ? `<div class="muted">${esc(i.description)}</div>` : ""}</div></div>`).join("")
       || '<div class="empty">Список пуст</div>';
   } catch (e) { $("shlist").innerHTML = '<div class="empty">Нет связи с Home Assistant: ' + esc(e.message) + "</div>"; }
+  loadHistory();
 }
+async function loadHistory() {
+  try {
+    const h = await api("api/shopping/history");
+    if (!h.length) { $("shhist").innerHTML = '<div class="muted">Пока пусто</div>'; return; }
+    let html = "", day = "";
+    for (const x of h) {
+      const d = x.bought_at.slice(0, 10);
+      if (d !== day) { day = d; html += `<div class="hday">${new Date(d + "T12:00").toLocaleDateString("ru-RU", {weekday: "long", day: "numeric", month: "long"})}</div>`; }
+      html += `<div class="hitem"><span>${esc(x.summary)}</span><button onclick="readd(this)" data-name="${esc(x.summary)}">↺ ещё раз</button></div>`;
+    }
+    $("shhist").innerHTML = html;
+  } catch (e) { $("shhist").innerHTML = ""; }
+}
+window.readd = async (btn) => { loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({add: btn.dataset.name})})); toast("Добавлено в список ✓"); };
 window.toggleItem = async (uid, done) => loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({uid, status: done ? "completed" : "needs_action"})}));
 $("shform").onsubmit = async (e) => {
   e.preventDefault();
@@ -441,7 +472,29 @@ $("shform").onsubmit = async (e) => {
   $("shadd").value = "";
   loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({add: v})}));
 };
-$("shclear").onclick = async () => loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({clear_completed: true})}));
+$("shclear").onclick = async () => { loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({clear_completed: true})})); toast("Купленное ушло в историю ✓"); };
+
+// long press to delete
+let pressTimer = null, pressEl = null, pressXY = null;
+function cancelPress() { clearTimeout(pressTimer); pressTimer = null; if (pressEl) pressEl.classList.remove("press"); pressEl = null; }
+$("shlist").addEventListener("pointerdown", (e) => {
+  const el = e.target.closest(".sitem"); if (!el || e.target.tagName === "INPUT") return;
+  cancelPress(); pressEl = el; pressXY = [e.clientX, e.clientY]; el.classList.add("press");
+  pressTimer = setTimeout(() => {
+    const uid = el.dataset.uid, name = el.dataset.name; cancelPress();
+    try { navigator.vibrate && navigator.vibrate(30); } catch (x) {}
+    askDelete(uid, name);
+  }, 550);
+});
+$("shlist").addEventListener("pointermove", (e) => { if (pressXY && Math.hypot(e.clientX - pressXY[0], e.clientY - pressXY[1]) > 10) cancelPress(); });
+["pointerup", "pointercancel", "pointerleave"].forEach((t) => $("shlist").addEventListener(t, cancelPress));
+$("shlist").addEventListener("contextmenu", (e) => { if (e.target.closest(".sitem")) e.preventDefault(); });
+function askDelete(uid, name) {
+  $("sheettext").textContent = "Удалить «" + name + "» из списка?";
+  $("sheet").style.display = "flex";
+  $("sheetok").onclick = async () => { closeSheet(); loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({remove: uid})})); toast("Удалено"); };
+}
+window.closeSheet = () => { $("sheet").style.display = "none"; };
 
 loadRecipes();
 loadStatus();
