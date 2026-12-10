@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ha import HAClient
 from recipes import RecipeBook
+import vocab
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "prices.db")
@@ -539,6 +540,11 @@ _CYR = re.compile(r"[а-яё]", re.I)
 def ru_to_he(query):
     """Translate a Russian food query word by word. Returns (hebrew, unknown)."""
     text = query.lower().replace("ё", "е").strip()
+    cyr = " ".join(w for w in text.split() if _CYR.search(w))
+    whole = vocab.lookup(cyr) if cyr else None
+    if whole:
+        extra = [w for w in text.split() if not _CYR.search(w)]
+        return " ".join([whole] + extra), []
     for phrase, he in RU_PHRASES.items():
         if phrase.replace("ё", "е") in text:
             text = text.replace(phrase.replace("ё", "е"), " " + he + " ")
@@ -1076,6 +1082,21 @@ class Handler(BaseHTTPRequestHandler):
                     out = {"error": str(exc)}
                 out["seconds"] = round(time.time() - started, 1)
                 return self._send(200, out)
+            if url.path == "/api/suggest":
+                q = qs.get("q", "").strip()
+                if not q:
+                    return self._send(200, [])
+                if re.search(r"[\u0590-\u05FF]", q):
+                    with db() as conn:
+                        rows = conn.execute(
+                            "SELECT DISTINCT name FROM items WHERE name LIKE ? ORDER BY length(name) LIMIT 8", (q + "%",)
+                        ).fetchall()
+                    return self._send(200, [r["name"] for r in rows])
+                extra = [h["summary"].split(" — ")[0] for h in shopping_history()[:200]]
+                with db() as conn:
+                    extra += [r["name"] for r in conn.execute("SELECT name FROM manual")]
+                extra += [i["name"].split(" (")[0].lower() for r in BOOK.all() for i in r["ingredients"]]
+                return self._send(200, vocab.suggest(q, extra))
             if url.path == "/api/shopping/history":
                 return self._send(200, shopping_history())
             if url.path == "/api/search":
@@ -1137,7 +1158,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "photo": BOOK.photo_info(rid)})
             if url.path == "/api/shopping":
                 if data.get("add"):
-                    shopping_add(data["add"], data.get("description"))
+                    text = data["add"].strip()
+                    canon = vocab.canonical(text) if _CYR.search(text) else None
+                    shopping_add(canon.capitalize() if canon else text, data.get("description"))
                 if data.get("uid"):
                     HA.call_service("todo", "update_item", {"item": data["uid"], "status": data.get("status", "completed")},
                                     {"entity_id": SHOP_ENTITY})

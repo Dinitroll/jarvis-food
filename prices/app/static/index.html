@@ -87,6 +87,14 @@
   .mic { flex: none; width: 44px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 10px; font-size: 20px; cursor: pointer; }
   .mic.rec { background: var(--danger); color: #fff; border-color: var(--danger); animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .6; } }
+  form { position: relative; }
+  .acbox { position: absolute; left: 0; right: 0; top: 100%; margin-top: 4px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; z-index: 5; overflow: hidden; box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+  .acbox button { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--line); background: none;
+    color: var(--text); font: inherit; padding: 10px 12px; cursor: pointer; }
+  .acbox button:first-child { border-top: 0; }
+  .acbox button:active { background: var(--chip); }
+  .qhead { font-weight: 600; margin: 4px 0 2px; }
   .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
 </style>
 </head>
@@ -125,8 +133,10 @@
 
 <section id="shopping">
   <div class="card">
+    <div id="shinfo" class="muted" style="margin-bottom:6px">Голосом: «добавь молоко, хлеб и мыло».</div>
     <form id="shform" class="row">
       <input id="shadd" placeholder="Добавить: молоко, хлеб…" autocomplete="off">
+      <button type="button" class="mic" id="shmic" aria-label="Сказать голосом">🎤</button>
       <button class="btn primary" style="flex:none">+</button>
     </form>
   </div>
@@ -142,10 +152,11 @@
 <section id="prices">
   <div class="card">
     <form id="sform" class="row">
-      <input id="q" placeholder="курица, творог, חזה עוף…" autocomplete="off">
+      <input id="q" placeholder="молоко, сметана, חזה עוף…" autocomplete="off">
+      <button type="button" class="mic" id="qmic" aria-label="Сказать голосом">🎤</button>
       <button class="btn primary" style="flex:none">Найти</button>
     </form>
-    <div id="qinfo" class="muted" style="margin-top:6px"></div>
+    <div id="qinfo" class="muted" style="margin-top:6px">Можно несколько через запятую или голосом: «почём сметана и молоко».</div>
   </div>
   <div id="results"></div>
   <div class="muted" id="pstatus" style="text-align:center"></div>
@@ -239,19 +250,30 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
 });
 
 // ---------- prices ----------
+const COMMANDS = /^(пожалуйста\s+)?(добавь(те)?|добавить|запиши|купи(ть)?|надо купить|нужно купить|нужно|надо|в список|почем|почём|сколько стоит|сколько стоят|сколько сейчас стоит|какая цена на|цена на|цены на|найди|у меня есть)[:,]?\s+/i;
+function splitItems(text) {
+  let t = String(text || "").trim().replace(/[.!?]+$/, "");
+  for (let i = 0; i < 3; i++) t = t.replace(COMMANDS, "").replace(/^(сейчас|ещё|еще)\s+/i, "");
+  t = t.replace(/\s+(в список( покупок)?|сейчас)$/i, "");
+  return t.split(/\s*(?:,|;|\sи\s|\sда\s|\sа также\s)\s*/i).map((x) => x.trim()).filter(Boolean);
+}
 $("sform").onsubmit = async (e) => {
   e.preventDefault();
-  const q = $("q").value.trim();
-  if (!q) return;
+  hideAc();
+  const parts = splitItems($("q").value);
+  if (!parts.length) return;
   $("results").innerHTML = '<div class="empty">Ищу…</div>';
   try {
-    const r = await api("api/find?limit=25&q=" + encodeURIComponent(q));
-    let info = "";
-    if (r.hebrew && r.hebrew !== q) info += "Ищу на иврите: <b dir=rtl>" + esc(r.hebrew) + "</b>. ";
-    if (r.unknown.length) info += "Не знаю перевод: " + r.unknown.map(esc).join(", ") + " — попробуй на иврите.";
+    const all = await Promise.all(parts.map((q) => api("api/find?limit=" + (parts.length > 1 ? 4 : 25) + "&q=" + encodeURIComponent(q))));
+    let info = "", html = "";
+    all.forEach((r) => {
+      if (r.unknown.length) info += "Не знаю перевод: " + r.unknown.map(esc).join(", ") + " — попробуй на иврите. ";
+      const head = parts.length > 1 ? `<div class="qhead">${esc(r.query)}${r.hebrew && r.hebrew !== r.query ? ` <span class="muted" dir="rtl">${esc(r.hebrew)}</span>` : ""}</div>` : "";
+      html += '<div class="card">' + head + (r.results.length ? r.results.map(renderProduct).join("") : '<div class="muted">ничего не нашлось</div>') + "</div>";
+    });
+    if (parts.length === 1 && all[0].hebrew && all[0].hebrew !== parts[0]) info = "Ищу на иврите: <b dir=rtl>" + esc(all[0].hebrew) + "</b>. " + info;
     $("qinfo").innerHTML = info;
-    if (!r.results.length) { $("results").innerHTML = '<div class="empty">Ничего не нашлось</div>'; return; }
-    $("results").innerHTML = '<div class="card">' + r.results.map(renderProduct).join("") + "</div>";
+    $("results").innerHTML = html;
   } catch (err) {
     $("results").innerHTML = '<div class="empty">Ошибка: ' + esc(err.message) + "</div>";
   }
@@ -492,9 +514,13 @@ window.readd = async (btn) => { loadShopping(await api("api/shopping", {method: 
 window.toggleItem = async (uid, done) => loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({uid, status: done ? "completed" : "needs_action"})}));
 $("shform").onsubmit = async (e) => {
   e.preventDefault();
-  const v = $("shadd").value.trim(); if (!v) return;
+  hideAc();
+  const items = splitItems($("shadd").value); if (!items.length) return;
   $("shadd").value = "";
-  loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({add: v})}));
+  let last;
+  for (const it of items) last = await api("api/shopping", {method: "POST", body: JSON.stringify({add: it.charAt(0).toUpperCase() + it.slice(1)})});
+  loadShopping(last);
+  if (items.length > 1) toast("Добавлено: " + items.length + " ✓");
 };
 $("shclear").onclick = async () => { loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({clear_completed: true})})); toast("Купленное ушло в историю ✓"); };
 
@@ -523,8 +549,10 @@ window.closeSheet = () => { $("sheet").style.display = "none"; };
 
 // ---------- voice input ----------
 let rec = null;
-$("mic").onclick = () => (rec ? stopRec() : startRec());
-async function startRec() {
+function micFor(btnId, infoId, onText) {
+  $(btnId).onclick = () => (rec ? stopRec() : startRec(btnId, infoId, onText));
+}
+async function startRec(btnId, infoId, onText) {
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}}); }
   catch (e) { toast("Нет доступа к микрофону. Можно надиктовать с клавиатуры 🎤"); return; }
@@ -534,28 +562,64 @@ async function startRec() {
   const chunks = [];
   proc.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
   src.connect(proc); proc.connect(ctx.destination);
-  rec = {stream, ctx, proc, src, chunks, timer: setTimeout(stopRec, 12000)};
-  $("mic").classList.add("rec"); $("mic").textContent = "■";
-  $("haveinfo").textContent = "Говори… нажми ■, когда закончишь";
+  rec = {stream, ctx, proc, src, chunks, btnId, infoId, onText, timer: setTimeout(stopRec, 12000), oldInfo: $(infoId).innerHTML};
+  $(btnId).classList.add("rec"); $(btnId).textContent = "■";
+  $(infoId).textContent = "Говори… нажми ■, когда закончишь";
 }
 async function stopRec() {
   if (!rec) return;
   const r = rec; rec = null; clearTimeout(r.timer);
-  $("mic").classList.remove("rec"); $("mic").textContent = "🎤";
+  $(r.btnId).classList.remove("rec"); $(r.btnId).textContent = "🎤";
   r.proc.disconnect(); r.src.disconnect(); r.stream.getTracks().forEach((t) => t.stop());
   const rate = r.ctx.sampleRate; r.ctx.close();
   const wav = toWav16k(r.chunks, rate);
-  if (wav.byteLength < 8000) { $("haveinfo").textContent = "Слишком коротко, попробуй ещё раз"; return; }
-  $("haveinfo").textContent = "Распознаю…";
+  if (wav.byteLength < 8000) { $(r.infoId).textContent = "Слишком коротко, попробуй ещё раз"; return; }
+  $(r.infoId).textContent = "Распознаю…";
   try {
     const res = await fetch("api/stt?lang=ru", {method: "POST", headers: {"Content-Type": "audio/wav"}, body: wav});
     const j = await res.json();
     if (!res.ok) throw new Error(j.error || res.status);
-    const text = j.text.replace(/^у меня есть[:,]?\s*/i, "").replace(/[.!?]+$/, "");
-    $("have").value = text;
-    $("hform").requestSubmit();
-  } catch (e) { $("haveinfo").textContent = "Не получилось распознать: " + e.message; }
+    if (!j.text) throw new Error("ничего не услышал");
+    $(r.infoId).innerHTML = r.oldInfo;
+    r.onText(j.text);
+  } catch (e) { $(r.infoId).textContent = "Не получилось распознать: " + e.message; }
 }
+micFor("mic", "haveinfo", (t) => { $("have").value = splitItems(t).join(", "); $("hform").requestSubmit(); });
+micFor("shmic", "shinfo", (t) => { $("shadd").value = splitItems(t).join(", "); $("shform").requestSubmit(); });
+micFor("qmic", "qinfo", (t) => { $("q").value = splitItems(t).join(", "); $("sform").requestSubmit(); });
+
+// ---------- autocomplete ----------
+let acTimer = null, acInput = null;
+function hideAc() { document.querySelectorAll(".acbox").forEach((b) => b.remove()); acInput = null; }
+function lastToken(v) { const m = v.match(/^(.*[,;]\s*)?([^,;]*)$/); return {head: m[1] || "", tail: (m[2] || "").trim()}; }
+function attachAc(inputId, onPick) {
+  const inp = $(inputId);
+  inp.addEventListener("input", () => {
+    clearTimeout(acTimer);
+    acTimer = setTimeout(async () => {
+      const {head, tail} = lastToken(inp.value);
+      if (tail.length < 1) { hideAc(); return; }
+      let list = [];
+      try { list = await api("api/suggest?q=" + encodeURIComponent(tail)); } catch (e) {}
+      hideAc();
+      if (!list.length || document.activeElement !== inp) return;
+      const box = document.createElement("div"); box.className = "acbox";
+      list.forEach((name) => {
+        const b = document.createElement("button"); b.type = "button"; b.textContent = name;
+        b.onmousedown = (e) => e.preventDefault();
+        b.onclick = () => { hideAc(); onPick(inp, head, name); };
+        box.appendChild(b);
+      });
+      inp.form.appendChild(box); acInput = inp;
+    }, 120);
+  });
+  inp.addEventListener("blur", () => setTimeout(() => { if (acInput === inp) hideAc(); }, 150));
+}
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+attachAc("shadd", (inp, head, name) => { inp.value = head + cap(name); inp.focus(); });
+attachAc("q", (inp, head, name) => { inp.value = head + name; $("sform").requestSubmit(); });
+attachAc("have", (inp, head, name) => { inp.value = head + name + ", "; inp.focus(); });
+
 function toWav16k(chunks, rate) {
   let len = chunks.reduce((n, c) => n + c.length, 0);
   const all = new Float32Array(len); let off = 0;
