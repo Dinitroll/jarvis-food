@@ -1095,7 +1095,8 @@ def _ai_receipt(stamp, attachment=None, text=None):
         items.append({**it, "ru": ru, "category": cat, "food": cat in vocab.FOOD_CATEGORIES or cat == "Другое"})
     result = {"id": stamp, "store": data.get("store") or "", "date": data.get("date") or datetime.date.today().isoformat(),
               "total": to_float(data.get("total")), "items": items}
-    result["matches"] = receipt_matches(items)
+    result["matches"] = receipt_matches(items, result["date"])
+    result["old"] = receipt_is_old(result["date"])
     meta_set("receipt_" + stamp, result)
     return result
 
@@ -1217,6 +1218,7 @@ def _translate_names(names):
         chunk = names[start:start + 40]
         prompt = ("Переведи названия товаров с израильского чека на русский: коротко, в именительном падеже, "
                   "как в списке покупок («Гель для стирки», «Рис персидский», «Мука», «Сахар», «Лук», «Виноград красный»). "
+                  "Бренды пиши как они звучат (שוופס — Швепс, תנובה — Тнува, אסם — Осем), не подменяй другими. "
                   "Ответь ТОЛЬКО JSON-массивом строк той же длины и в том же порядке, без пояснений:\n"
                   + json.dumps(chunk, ensure_ascii=False))
         resp = HA.call_service("ai_task", "generate_data", {"task_name": "receipt names", "instructions": prompt,
@@ -1271,7 +1273,8 @@ def _pairzon_receipt(stamp, d):
         items.append({**l, "ru": ru, "category": cat, "food": cat in vocab.FOOD_CATEGORIES or cat == "Другое"})
     result = {"id": stamp, "store": store_ru, "date": m.group(0) if m else datetime.date.today().isoformat(),
               "total": to_float(d.get("total")), "items": items}
-    result["matches"] = receipt_matches(items)
+    result["matches"] = receipt_matches(items, result["date"])
+    result["old"] = receipt_is_old(result["date"])
     meta_set("receipt_" + stamp, result)
     return result
 
@@ -1306,8 +1309,10 @@ def _pairzon_text(final_url):
     return "\n".join(lines)
 
 
-def receipt_matches(items):
+def receipt_matches(items, date=None):
     """What each receipt line means for the shopping list: tick / correct the amount / new."""
+    if receipt_is_old(date):
+        return [{"list": None, "state": "new"} for _ in items]
     try:
         listed = shopping_items() if HA is not None else []
     except Exception:  # pylint: disable=broad-except
@@ -1322,7 +1327,14 @@ def receipt_matches(items):
 
 
 def _key_match(key, keys):
-    return bool(key) and any(key == b or key.startswith(b) or b.startswith(key) for b in keys)
+    return bool(key) and key in keys
+
+
+def receipt_is_old(date):
+    try:
+        return (datetime.date.today() - datetime.date.fromisoformat(str(date)[:10])).days > 3
+    except ValueError:
+        return False
 
 
 def confirm_receipt(data):
@@ -1336,7 +1348,7 @@ def confirm_receipt(data):
     total = to_float(data.get("total")) or round(sum(to_float(i.get("price")) or 0 for i in items), 2)
     PANTRY.save_receipt(store, when.isoformat(timespec="seconds"), total, items)
     to_pantry, mania, ticked, corrected = [], [], [], []
-    listed = shopping_items() if HA is not None else []
+    listed = shopping_items() if HA is not None and not receipt_is_old(data.get("date")) else []
     from_list = meta_get("pantry_uids", {}) or {}
     pantry_rows = {r["id"]: r for r in PANTRY.items()}
     used_uids = set()
@@ -1356,7 +1368,7 @@ def confirm_receipt(data):
             used_uids.add(hit["uid"])
             if hit.get("status") == "completed":
                 row = pantry_rows.get(from_list.get(hit["uid"]))  # ticked earlier: its stock row
-        if row is None:
+        if row is None and listed:
             # ticked earlier and already archived: a fresh row from the list with the same name
             row = next((r for r in pantry_rows.values() if r.get("source") == "список"
                         and r.get("added_at", "") >= recent.isoformat() and _key_match(_list_key(r["name"]), keys)

@@ -1065,6 +1065,7 @@ function renderReceipt() {
   const r = RCPT;
   $("rcptbox").innerHTML = `<div class="card">
     <div style="font-weight:600;margin-bottom:6px">Проверь чек</div>
+    ${r.old ? `<div class="muted" style="color:#f08c00;margin-bottom:6px">⚠️ Чек старый (${esc(r.date)}) — список покупок не трогаю. Сними галочки с того, чего уже нет дома.</div>` : ""}
     <div class="row" style="margin-bottom:6px"><input id="rc_store" value="${esc(r.store)}" placeholder="Магазин"><input id="rc_date" type="date" value="${esc(r.date)}"></div>
     ${r.items.map((it, n) => `<div class="ritem"><input type="checkbox" ${it.keep === false ? "" : "checked"} onchange="RCPT.items[${n}].keep=this.checked">
       <div style="flex:1"><input type="text" value="${esc(it.ru && it.ru !== "?" ? it.ru : "")}" placeholder="${esc(it.he || "")}" onchange="RCPT.items[${n}].ru=this.value">
