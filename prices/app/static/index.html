@@ -84,6 +84,9 @@
   .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: flex-end; justify-content: center; z-index: 8; }
   .sheet > div { background: var(--card); width: 100%; max-width: 640px; border-radius: 16px 16px 0 0; padding: 16px; }
   .sitem.done .st { text-decoration: line-through; color: var(--muted); }
+  .mic { flex: none; width: 44px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 10px; font-size: 20px; cursor: pointer; }
+  .mic.rec { background: var(--danger); color: #fff; border-color: var(--danger); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .6; } }
   .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
 </style>
 </head>
@@ -107,7 +110,8 @@
       <div style="font-weight:600;margin-bottom:6px">У меня есть…</div>
       <form id="hform" class="row">
         <input id="have" placeholder="курица, рис, морковь" autocomplete="off">
-        <button class="btn primary" style="flex:none">Что приготовить</button>
+        <button type="button" class="mic" id="mic" aria-label="Сказать голосом">🎤</button>
+        <button class="btn primary" style="flex:none">Найти</button>
       </form>
       <div id="haveinfo" class="muted" style="margin-top:6px"></div>
     </div>
@@ -496,6 +500,63 @@ function askDelete(uid, name) {
 }
 window.closeSheet = () => { $("sheet").style.display = "none"; };
 
+
+// ---------- voice input ----------
+let rec = null;
+$("mic").onclick = () => (rec ? stopRec() : startRec());
+async function startRec() {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true}}); }
+  catch (e) { toast("Нет доступа к микрофону. Можно надиктовать с клавиатуры 🎤"); return; }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const chunks = [];
+  proc.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(proc); proc.connect(ctx.destination);
+  rec = {stream, ctx, proc, src, chunks, timer: setTimeout(stopRec, 12000)};
+  $("mic").classList.add("rec"); $("mic").textContent = "■";
+  $("haveinfo").textContent = "Говори… нажми ■, когда закончишь";
+}
+async function stopRec() {
+  if (!rec) return;
+  const r = rec; rec = null; clearTimeout(r.timer);
+  $("mic").classList.remove("rec"); $("mic").textContent = "🎤";
+  r.proc.disconnect(); r.src.disconnect(); r.stream.getTracks().forEach((t) => t.stop());
+  const rate = r.ctx.sampleRate; r.ctx.close();
+  const wav = toWav16k(r.chunks, rate);
+  if (wav.byteLength < 8000) { $("haveinfo").textContent = "Слишком коротко, попробуй ещё раз"; return; }
+  $("haveinfo").textContent = "Распознаю…";
+  try {
+    const res = await fetch("api/stt?lang=ru", {method: "POST", headers: {"Content-Type": "audio/wav"}, body: wav});
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.error || res.status);
+    const text = j.text.replace(/^у меня есть[:,]?\s*/i, "").replace(/[.!?]+$/, "");
+    $("have").value = text;
+    $("hform").requestSubmit();
+  } catch (e) { $("haveinfo").textContent = "Не получилось распознать: " + e.message; }
+}
+function toWav16k(chunks, rate) {
+  let len = chunks.reduce((n, c) => n + c.length, 0);
+  const all = new Float32Array(len); let off = 0;
+  for (const c of chunks) { all.set(c, off); off += c.length; }
+  const ratio = rate / 16000, outLen = Math.floor(all.length / ratio);
+  const pcm = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio), end = Math.min(all.length, Math.floor((i + 1) * ratio));
+    let sum = 0; for (let j = start; j < end; j++) sum += all[j];
+    const v = Math.max(-1, Math.min(1, sum / Math.max(1, end - start)));
+    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.byteLength), dv = new DataView(buf);
+  const w = (o, s) => [...s].forEach((ch, i) => dv.setUint8(o + i, ch.charCodeAt(0)));
+  w(0, "RIFF"); dv.setUint32(4, 36 + pcm.byteLength, true); w(8, "WAVE"); w(12, "fmt ");
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, "data"); dv.setUint32(40, pcm.byteLength, true);
+  new Int16Array(buf, 44).set(pcm);
+  return buf;
+}
 loadRecipes();
 loadStatus();
 </script>

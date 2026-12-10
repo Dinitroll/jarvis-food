@@ -830,6 +830,41 @@ def shopping_recipe(recipe):
     return added
 
 
+SUPERVISOR_TOKEN = None
+
+
+def speech_to_text(wav, language="ru"):
+    """Send a 16 kHz mono WAV to Home Assistant's STT (the same engine Jarvis uses)."""
+    need_ha()
+    preferred = os.environ.get("STT_ENTITY")
+    states = HA.request({"type": "get_states"})
+    stts = [st["entity_id"] for st in states if st["entity_id"].startswith("stt.") and st["state"] != "unavailable"]
+    if preferred in stts:
+        stts.remove(preferred)
+        stts.insert(0, preferred)
+    if not stts:
+        raise RuntimeError("в Home Assistant нет доступного распознавания речи")
+    last_error = None
+    for entity in stts:
+        req = urllib.request.Request(
+            f"http://supervisor/core/api/stt/{entity}", data=wav, method="POST",
+            headers={
+                "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
+                "Content-Type": "audio/wav",
+                "X-Speech-Content": f"format=wav; codec=pcm; sample_rate=16000; bit_rate=16; channel=1; language={language}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+            if result.get("result") == "success" and result.get("text"):
+                return {"text": result["text"].strip(), "engine": entity}
+            last_error = f"{entity}: {result.get('result')}"
+        except Exception as exc:  # pylint: disable=broad-except
+            last_error = f"{entity}: {exc}"
+    raise RuntimeError("не удалось распознать речь (" + str(last_error) + ")")
+
+
 def jarvis_action(action, data):
     settings = get_settings()
     if action == "price":
@@ -995,7 +1030,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         url = urllib.parse.urlparse(self.path)
         qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
-        data = {} if self.headers.get("Content-Type", "").startswith("image/") else self._body()
+        ctype = self.headers.get("Content-Type", "")
+        data = {} if ctype.startswith(("image/", "audio/")) else self._body()
         try:
             if url.path == "/api/refresh":
                 if _state["running"]:
@@ -1015,6 +1051,11 @@ class Handler(BaseHTTPRequestHandler):
                                                       data.get("unit") or "кг", data.get("store") or "Мания"))
                 except ValueError as exc:
                     return self._send(400, {"error": str(exc)})
+            if url.path == "/api/stt":
+                try:
+                    return self._send(200, speech_to_text(self._raw(), qs.get("lang", "ru")))
+                except Exception as exc:  # pylint: disable=broad-except
+                    return self._send(502, {"error": str(exc)})
             if url.path == "/api/photo":
                 rid = qs.get("id", "")
                 ctype = self.headers.get("Content-Type", "")
@@ -1067,7 +1108,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global BOOK, HA  # pylint: disable=global-statement
+    global BOOK, HA, SUPERVISOR_TOKEN  # pylint: disable=global-statement
     init_db()
     BOOK = RecipeBook(DATA_DIR, db, meta_get, meta_set)
     token = os.environ.get("SUPERVISOR_TOKEN")
@@ -1077,6 +1118,7 @@ def main():
                 token = fh.read().strip()
         except OSError:
             token = None
+    SUPERVISOR_TOKEN = token
     if token:
         HA = HAClient(token, on_event=on_jarvis_event, event_type="jarvis_food_request")
         threading.Thread(target=HA.run_forever, daemon=True).start()
