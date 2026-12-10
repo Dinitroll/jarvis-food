@@ -28,6 +28,7 @@ from ha import HAClient
 from recipes import RecipeBook
 import vocab
 import sources
+from pantry import Pantry
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "prices.db")
@@ -783,6 +784,8 @@ def manual_set(name, price, unit="кг", store="Мания"):
 
 BOOK = None
 HA = None
+PANTRY = None
+MEDIA_DIR = os.environ.get("MEDIA_DIR", "/media")
 SHOP_ENTITY = os.environ.get("SHOP_ENTITY", "todo.shopping_list")
 PANTRY = {"соль", "масло", "специи", "сахар", "сода"}
 
@@ -882,16 +885,175 @@ def shopping_housekeeping(clear_all_done=False):
         done = [i for i in items if i.get("status") == "completed"]
         for item in done:
             seen.setdefault(item["uid"], now.isoformat(timespec="seconds"))
+        pantry_from_list(done, items)
         today = now.date()
         to_archive = [i for i in done if clear_all_done or ((_done_time(i, seen) or now).date() < today)]
         archived = archive_items(to_archive, seen)
         live = {i["uid"] for i in items} - {i["uid"] for i in to_archive}
         seen = {uid: ts for uid, ts in seen.items() if uid in live and uid in {i["uid"] for i in done}}
         meta_set("done_seen", seen)
+        if PANTRY:
+            PANTRY.expire()
         cutoff = (now - datetime.timedelta(days=HISTORY_DAYS)).isoformat(timespec="seconds")
         with _db_lock, db() as conn:
             conn.execute("DELETE FROM purchases WHERE bought_at < ?", (cutoff,))
         return archived
+
+
+def pantry_from_list(done, items):
+    """Ticked shopping items go to the pantry once; unticking takes them back out."""
+    if PANTRY is None:
+        return
+    added = meta_get("pantry_uids", {}) or {}
+    changed = False
+    for item in done:
+        if item["uid"] not in added:
+            pid = PANTRY.add(item["summary"], qty=(item["summary"].split(" — ")[1] if " — " in item["summary"] else ""),
+                             source="список")
+            added[item["uid"]] = pid
+            changed = True
+    open_uids = {i["uid"] for i in items if i.get("status") != "completed"}
+    for uid in [u for u in added if u in open_uids]:
+        if added[uid]:
+            PANTRY.remove(added[uid])
+        added.pop(uid)
+        changed = True
+    live = {i["uid"] for i in items}
+    for uid in [u for u in added if u not in live]:
+        added.pop(uid)  # archived to history: keep pantry row, forget the uid
+        changed = True
+    if changed:
+        meta_set("pantry_uids", added)
+
+
+def week_start(settings):
+    """Last shopping day (settings: 0=Sunday … 6=Saturday) up to today."""
+    day = int(settings.get("shopping_day", 5))
+    py_day = (day - 1) % 7  # Python: Monday=0
+    today = datetime.date.today()
+    back = (today.weekday() - py_day) % 7
+    start = today - datetime.timedelta(days=back)
+    return datetime.datetime.combine(start, datetime.time())
+
+
+def spending():
+    settings = get_settings()
+    start = week_start(settings)
+    rows = PANTRY.spent_since(start)
+    return {"since": start.date().isoformat(), "spent": round(sum(r["total"] or 0 for r in rows), 2),
+            "budget": settings.get("budget"), "receipts": rows}
+
+
+RECEIPT_PROMPT = """Это фото кассового чека из израильского магазина. Распознай его.
+Ответь ТОЛЬКО JSON без пояснений и без ```:
+{"store": "сеть по-русски, если узнаёшь: Ошер Ад, Хаци Хинам, Мания (מעדני מניה), Рами Леви, Шуферсаль, Йохананоф, Тив Таам, Виктори, Карфур, Супер-Фарм; иначе название как на чеке",
+ "date": "YYYY-MM-DD или пусто", "total": итог к оплате числом,
+ "items": [{"he": "строка товара как на чеке", "ru": "нормальное короткое название по-русски в именительном падеже, например «Молоко 3%», «Куриное филе», «Огурцы»",
+            "qty": количество числом, "unit": "шт" или "кг", "price": итоговая сумма строки после скидок числом,
+            "unit_price": цена за кг или за штуку числом или null}]}
+Не включай в items пакеты, залог за бутылки, строки скидок (вычти скидку из цены товара), итоги, налоги и способ оплаты.
+Если строка неразборчива — всё равно добавь её с he и ru="?"."""
+
+
+def recognize_receipt(image):
+    need_ha()
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder = os.path.join(MEDIA_DIR, "jarvis_food", "receipts")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{stamp}.jpg")
+    with open(path, "wb") as fh:
+        fh.write(image)
+    entity = ai_task_entity()
+    resp = HA.call_service("ai_task", "generate_data", {
+        "task_name": f"receipt {stamp}", "instructions": RECEIPT_PROMPT, "entity_id": entity,
+        "attachments": [{"media_content_id": f"media-source://media_source/local/jarvis_food/receipts/{stamp}.jpg",
+                         "media_content_type": "image/jpeg"}],
+    }, return_response=True, timeout=150)
+    data = parse_ai_json((resp or {}).get("data"))
+    items = []
+    for it in data.get("items") or []:
+        ru = (it.get("ru") or "").strip()
+        cat = vocab.category_of(ru) if ru and ru != "?" else vocab.category_of(it.get("he") or "")
+        items.append({**it, "ru": ru, "category": cat, "food": cat not in ("Химия и гигиена", "Аптека")})
+    result = {"id": stamp, "store": data.get("store") or "", "date": data.get("date") or datetime.date.today().isoformat(),
+              "total": to_float(data.get("total")), "items": items}
+    meta_set("receipt_" + stamp, result)
+    return result
+
+
+def confirm_receipt(data):
+    """Save a checked receipt: pantry, tick the shopping list, Mania prices, spending."""
+    store = (data.get("store") or "").strip()
+    items = [i for i in data.get("items") or [] if i.get("keep", True) and (i.get("ru") or i.get("he"))]
+    try:
+        when = datetime.datetime.fromisoformat(data.get("date") or "")
+    except ValueError:
+        when = datetime.datetime.now()
+    total = to_float(data.get("total")) or round(sum(to_float(i.get("price")) or 0 for i in items), 2)
+    PANTRY.save_receipt(store, when.isoformat(timespec="seconds"), total, items)
+    to_pantry, mania = [], []
+    for it in items:
+        name = it.get("ru") if it.get("ru") and it["ru"] != "?" else it.get("he")
+        qty = f"{it.get('qty') or ''} {it.get('unit') or ''}".strip()
+        if PANTRY.add(name, qty=qty, source=f"чек {store}".strip(), price=to_float(it.get("price"))):
+            to_pantry.append(name)
+        if "мани" in store.lower() and it.get("ru") and it["ru"] != "?":
+            unit = it.get("unit") or "шт"
+            price = to_float(it.get("unit_price")) or (
+                (to_float(it.get("price")) or 0) / (to_float(it.get("qty")) or 1))
+            if price:
+                manual_set(it["ru"], round(price, 2), unit, "Мания")
+                mania.append(it["ru"])
+    ticked = []
+    if HA is not None:
+        bought = {_list_key(i.get("ru") or "") for i in items} | {_list_key(i.get("he") or "") for i in items}
+        bought.discard("")
+        for item in shopping_items():
+            if item.get("status") == "completed":
+                continue
+            key = _list_key(item["summary"].split(" — ")[0])
+            if key and any(key == b or key.startswith(b) or b.startswith(key) for b in bought):
+                HA.call_service("todo", "update_item", {"item": item["uid"], "status": "completed"},
+                                {"entity_id": SHOP_ENTITY})
+                ticked.append(item["summary"])
+                seen = meta_get("done_seen", {}) or {}
+                seen[item["uid"]] = now_iso()
+                meta_set("done_seen", seen)
+        if ticked:
+            added = meta_get("pantry_uids", {}) or {}
+            for item in shopping_items():
+                if item["summary"] in ticked:
+                    added[item["uid"]] = None  # already in pantry from the receipt
+            meta_set("pantry_uids", added)
+    return {"pantry": to_pantry, "ticked": ticked, "mania_prices": mania, "total": total,
+            "spending": spending()}
+
+
+def _list_key(text):
+    text = (text or "").lower().replace("ё", "е").strip()
+    canon = vocab.canonical(text) or vocab.best_name(text)
+    return (canon or text).lower().replace("ё", "е")[:6]
+
+
+def ai_task_entity():
+    entity = os.environ.get("AI_TASK_ENTITY")
+    if entity:
+        return entity
+    states = HA.request({"type": "get_states"})
+    entity = next((st["entity_id"] for st in states
+                   if st["entity_id"].startswith("ai_task.") and st["state"] != "unavailable"), None)
+    if not entity:
+        raise RuntimeError("в Home Assistant нет ИИ-задач (AI Task)")
+    return entity
+
+
+def parse_ai_json(raw):
+    if isinstance(raw, dict):
+        return raw
+    match = re.search(r"\{.*\}", str(raw or ""), re.S)
+    if not match:
+        raise RuntimeError("ИИ не вернул данные")
+    return json.loads(match.group(0))
 
 
 def shopping_history():
@@ -1071,6 +1233,26 @@ def jarvis_action(action, data):
                 settings[key] = value
         meta_set("settings", settings)
         return settings
+    if action == "pantry":
+        items = PANTRY.items()
+        sp = spending()
+        return {"at_home": [f"{i['name']}" + (f" ({i['qty']})" if i.get("qty") else "") +
+                            (f", осталось ~{i['days_left']} дн." if i.get("days_left") is not None and i["days_left"] < 4 else "")
+                            for i in items],
+                "spent_this_week": f"{sp['spent']} из {sp['budget']} ₪ с {sp['since']}"}
+    if action == "pantry_add":
+        names = [n.strip() for n in re.split(r"[,;]", data.get("names", "")) if n.strip()]
+        return {"added": [n for n in names if PANTRY.add(n, source="Джарвис")]}
+    if action == "pantry_remove":
+        names = [n.strip() for n in re.split(r"[,;]", data.get("names", "")) if n.strip()]
+        return {"removed": PANTRY.remove_names(names)}
+    if action == "cooked":
+        recipe = BOOK.find_by_name(data.get("name", ""))
+        if not recipe:
+            return {"error": "рецепт не найден"}
+        return {"recipe": recipe["name"], "written_off": PANTRY.cooked(recipe)}
+    if action == "cook_from_pantry":
+        return BOOK.suggest(PANTRY.text(), settings.get("dislikes", []), 5)
     if action == "history":
         days = int(data.get("days") or 7)
         since = (datetime.datetime.now() - datetime.timedelta(days=days)).isoformat(timespec="seconds")
@@ -1163,7 +1345,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(404, {"error": "рецепт не найден"})
                 return self._send(200, recipe_full(recipe))
             if url.path == "/api/cook":
-                return self._send(200, BOOK.suggest(qs.get("have", ""), get_settings().get("dislikes", []), 8))
+                have = qs.get("have", "")
+                if have == "__pantry__":
+                    have = PANTRY.text()
+                return self._send(200, BOOK.suggest(have, get_settings().get("dislikes", []), 8))
             if url.path == "/api/photo":
                 path = BOOK.ensure_photo(qs.get("id", ""))
                 if not path:
@@ -1224,6 +1409,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, vocab.suggest(q, extra))
             if url.path == "/api/shopping/history":
                 return self._send(200, shopping_history())
+            if url.path == "/api/pantry":
+                return self._send(200, {"items": PANTRY.items(), "spending": spending()})
             if url.path == "/api/search":
                 return self._send(200, search(qs.get("q", ""), int(qs.get("limit", 15))))
             if url.path == "/api/stores":
@@ -1274,6 +1461,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "нет такой сети"})
                 set_chain(chain, bool(data.get("enabled")))
                 return self._send(200, chains_info())
+            if url.path == "/api/receipt":
+                try:
+                    return self._send(200, recognize_receipt(self._raw()))
+                except Exception as exc:  # pylint: disable=broad-except
+                    log.exception("receipt failed")
+                    return self._send(502, {"error": str(exc)})
+            if url.path == "/api/receipt/confirm":
+                return self._send(200, confirm_receipt(data))
+            if url.path == "/api/pantry":
+                if data.get("add"):
+                    for name in data["add"] if isinstance(data["add"], list) else [data["add"]]:
+                        PANTRY.add(name, source="вручную")
+                if data.get("remove"):
+                    PANTRY.remove(data["remove"])
+                if data.get("used"):
+                    PANTRY.remove_names(data["used"] if isinstance(data["used"], list) else [data["used"]])
+                return self._send(200, {"items": PANTRY.items(), "spending": spending()})
+            if url.path == "/api/cooked":
+                recipe = BOOK.get(data.get("id", ""))
+                if not recipe:
+                    return self._send(404, {"error": "рецепт не найден"})
+                return self._send(200, {"written_off": PANTRY.cooked(recipe)})
             if url.path == "/api/stt":
                 try:
                     return self._send(200, speech_to_text(self._raw(), qs.get("lang", "ru")))
@@ -1301,6 +1510,9 @@ class Handler(BaseHTTPRequestHandler):
                     seen = meta_get("done_seen", {}) or {}
                     seen[data["uid"]] = now_iso()
                     meta_set("done_seen", seen)
+                if data.get("uid"):
+                    items_now = shopping_items()
+                    pantry_from_list([i for i in items_now if i.get("status") == "completed"], items_now)
                 if data.get("clear_completed"):
                     shopping_housekeeping(clear_all_done=True)
                 return self._send(200, enrich_items(shopping_items()))
@@ -1339,9 +1551,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global BOOK, HA, SUPERVISOR_TOKEN  # pylint: disable=global-statement
+    global BOOK, HA, SUPERVISOR_TOKEN, PANTRY  # pylint: disable=global-statement
     init_db()
     BOOK = RecipeBook(DATA_DIR, db, meta_get, meta_set)
+    PANTRY = Pantry(db, _db_lock)
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:  # s6-overlay keeps the container env here, not in our env
         try:

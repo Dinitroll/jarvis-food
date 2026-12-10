@@ -100,6 +100,16 @@
   .lg { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
     border-radius: 5px; font-size: 9px; font-weight: 700; color: #fff; vertical-align: -4px; margin-right: 5px; overflow: hidden; flex: none; }
   .lg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #fff; }
+  .bar { height: 8px; background: var(--chip); border-radius: 4px; overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .pitem { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .pitem:first-child { border-top: 0; }
+  .xbtn { border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; padding: 0 4px; }
+  .left { font-size: 12px; padding: 1px 6px; border-radius: 8px; background: var(--chip); color: var(--muted); white-space: nowrap; }
+  .left.soon { background: #fff3bf; color: #8a5a00; }
+  .ritem { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+  .ritem input[type=text] { flex: 1; padding: 6px 8px; }
+  .ritem input[type=checkbox] { width: 20px; height: 20px; flex: none; }
   .qhead { font-weight: 600; margin: 4px 0 2px; }
   .back { border: 0; background: none; color: var(--accent); font: inherit; padding: 0 0 8px; cursor: pointer; }
 </style>
@@ -111,6 +121,7 @@
     <button data-tab="menu">Меню</button>
     <button data-tab="recipes" class="on">Рецепты</button>
     <button data-tab="shopping">Покупки</button>
+    <button data-tab="home">Дома</button>
     <button data-tab="prices">Цены</button>
     <button data-tab="mania">Мания</button>
     <button data-tab="settings">Настройки</button>
@@ -156,12 +167,32 @@
     </form>
   </div>
   <div class="card" id="shlist"><div class="empty">Загружаю…</div></div>
-  <div class="row"><button class="btn" id="shclear">Убрать купленное сейчас</button></div>
+  <div class="row">
+    <button class="btn" id="shclear">Убрать купленное сейчас</button>
+    <label class="btn primary" style="text-align:center;flex:none">📷 Чек<input type="file" accept="image/*" capture="environment" id="rcpt" style="display:none"></label>
+  </div>
+  <div id="rcptbox"></div>
   <div class="muted" style="margin:8px 0 14px">Удалить пункт — долгое нажатие. 📖 — добавлено из рецепта, 🗓 — из меню. Отмеченное купленным само уходит в историю на следующий день. Это тот же «Список покупок», что в Home Assistant и у Джарвиса.</div>
   <div class="card">
     <div style="font-weight:600;margin-bottom:6px">История покупок <span class="muted">· 30 дней</span></div>
     <div id="shhist"><div class="muted">Пока пусто</div></div>
   </div>
+</section>
+
+<section id="home">
+  <div class="card" id="spend"></div>
+  <div class="card">
+    <form id="pform" class="row">
+      <input id="padd" placeholder="Есть дома: рис, гречка…" autocomplete="off">
+      <button type="button" class="mic" id="pmic" aria-label="Сказать голосом">🎤</button>
+      <button class="btn primary" style="flex:none">+</button>
+    </form>
+    <div id="pinfo" class="muted" style="margin-top:6px">Сюда само попадает то, что отмечено купленным, и то, что распознано в чеке.</div>
+  </div>
+  <button class="btn primary" style="width:100%;margin-bottom:12px" id="pcook">🍳 Что приготовить из того, что есть</button>
+  <div id="psuggest"></div>
+  <div class="card" id="plist"><div class="empty">Загружаю…</div></div>
+  <div class="muted">Свежее «уходит» само: зелень и овощи ~неделя, мясо 3 дня, молочное ~10 дней, крупы и консервы месяцами. Кнопка «Приготовили» в рецепте списывает продукты. Джарвису можно сказать: «молоко закончилось».</div>
 </section>
 
 <section id="prices">
@@ -283,6 +314,7 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   if (b.dataset.tab === "mania") loadMania();
   if (b.dataset.tab === "settings") loadSettings();
   if (b.dataset.tab === "shopping") loadShopping();
+  if (b.dataset.tab === "home") loadPantry();
   if (b.dataset.tab === "recipes") showList();
 });
 
@@ -612,7 +644,10 @@ window.openRecipe = async (id) => {
       </div></div>
     <div class="card"><div style="font-weight:600;margin-bottom:4px">Ингредиенты</div>
       ${r.ingredients.map((i) => `<div class="ing"><span>${esc(i.name)}${i.main ? "" : ' <span class="muted">·</span>'}</span><span class="muted" style="text-align:right">${i.qty ? esc(i.qty + " " + i.unit) : esc(i.unit)}${i.offer ? `<br><span class="best">${logo(i.offer.chain)}${esc(i.offer.chain)} от ${money(i.offer.price)}</span>` : ""}</span></div>`).join("")}
-      <button class="btn primary" style="width:100%;margin-top:10px" onclick="toList('${esc(r.id)}')">В список покупок</button>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" onclick="toList('${esc(r.id)}')">В список покупок</button>
+        <button class="btn" onclick="cooked('${esc(r.id)}')">✓ Приготовили</button>
+      </div>
       <div class="muted" style="margin-top:6px">Соль, масло и специи в список не попадают. Цены «от» — самый дешёвый похожий товар, ориентир.</div>
     </div>
     <div class="card"><div style="font-weight:600;margin-bottom:4px">Как готовить</div>
@@ -816,6 +851,95 @@ function toWav16k(chunks, rate) {
   new Int16Array(buf, 44).set(pcm);
   return buf;
 }
+
+// ---------- home / pantry ----------
+function goTab(name) { document.querySelector(`nav button[data-tab="${name}"]`).click(); }
+async function loadPantry(data) {
+  try {
+    const d = data || await api("api/pantry");
+    const sp = d.spending, pct = sp.budget ? Math.min(100, Math.round(sp.spent / sp.budget * 100)) : 0;
+    const since = new Date(sp.since + "T12:00").toLocaleDateString("ru-RU", {weekday: "short", day: "numeric", month: "short"});
+    $("spend").innerHTML = `<div class="muted">Потрачено с ${esc(since)} (по чекам)</div>
+      <div style="font-size:22px;font-weight:600">${money(sp.spent)} <span class="muted" style="font-size:15px;font-weight:400">из ${money(sp.budget)}</span></div>
+      <div class="bar"><div style="width:${pct}%;${pct >= 100 ? "background:var(--danger)" : ""}"></div></div>
+      ${sp.receipts.length ? `<div class="muted" style="margin-top:6px">${sp.receipts.map((r) => esc(r.store || "чек") + " " + money(r.total)).join(" · ")}</div>` : '<div class="muted" style="margin-top:6px">Пока ни одного чека — сфоткай во вкладке «Покупки».</div>'}`;
+    const groups = {};
+    d.items.forEach((i) => (groups[i.category] = groups[i.category] || []).push(i));
+    const order = CAT_ORDER.filter((k) => groups[k]);
+    $("plist").innerHTML = order.map((k) => `<div class="cathead">${CAT_ICON[k] || ""} ${esc(k)} <span style="font-weight:400">· ${groups[k].length}</span></div>` +
+      groups[k].map((i) => `<div class="pitem"><span>${esc(i.name)}${i.qty ? ` <span class="muted">${esc(i.qty)}</span>` : ""}</span>
+        <span>${i.days_left != null && i.days_left < 30 ? `<span class="left ${i.days_left <= 2 ? "soon" : ""}">${i.days_left <= 0 ? "сегодня" : "ещё " + i.days_left + " дн."}</span>` : ""}
+        <button class="xbtn" onclick="pantryRemove(${i.id})" aria-label="Закончилось">×</button></span></div>`).join("")).join("")
+      || '<div class="empty">Пока пусто. Отметь покупки купленными или сфоткай чек.</div>';
+  } catch (e) { $("plist").innerHTML = '<div class="empty">Ошибка: ' + esc(e.message) + "</div>"; }
+}
+window.pantryRemove = async (id) => { loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({remove: id})})); toast("Убрано"); };
+$("pform").onsubmit = async (e) => {
+  e.preventDefault(); hideAc();
+  const items = splitItems($("padd").value); if (!items.length) return;
+  $("padd").value = "";
+  loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({add: items})}));
+};
+micFor("pmic", "pinfo", (t) => { $("padd").value = splitItems(t).join(", "); $("pform").requestSubmit(); });
+attachAc("padd", (inp, head, name) => { inp.value = head + cap(name) + ", "; inp.focus(); });
+$("pcook").onclick = async () => {
+  const r = await api("api/cook?have=__pantry__");
+  $("psuggest").innerHTML = r.recipes.length ? '<div class="grid" style="margin-bottom:14px">' + r.recipes.map((x) => rcard(x,
+      x.missing.length ? `<br><span style="color:var(--warn)">докупить: ${x.missing.map(esc).join(", ")}</span>` : '<br><span class="best">всё есть</span>')).join("") + "</div>"
+    : '<div class="empty">Пока не из чего — дома мало продуктов.</div>';
+};
+const _openRecipe = window.openRecipe;
+window.openRecipe = (id) => { if (!$("recipes").classList.contains("on")) goTab("recipes"); return _openRecipe(id); };
+window.cooked = async (id) => {
+  const r = await api("api/cooked", {method: "POST", body: JSON.stringify({id})});
+  toast(r.written_off.length ? "Списано из «Дома»: " + r.written_off.join(", ") : "Приятного аппетита!");
+};
+
+// ---------- receipt ----------
+let RCPT = null;
+$("rcpt").onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  $("rcptbox").innerHTML = '<div class="card empty">📷 Читаю чек… это 15–30 секунд</div>';
+  try {
+    const img = await shrink(f);
+    const res = await fetch("api/receipt", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: img});
+    const j = await res.json(); if (!res.ok) throw new Error(j.error || res.status);
+    RCPT = j; renderReceipt();
+  } catch (err) { $("rcptbox").innerHTML = `<div class="card">Не получилось прочитать чек: ${esc(err.message)}</div>`; }
+};
+function shrink(file) {
+  return new Promise((ok) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas"); c.width = img.width * k; c.height = img.height * k;
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob((b) => ok(b || file), "image/jpeg", 0.85);
+    };
+    img.onerror = () => ok(file);
+    img.src = URL.createObjectURL(file);
+  });
+}
+function renderReceipt() {
+  const r = RCPT;
+  $("rcptbox").innerHTML = `<div class="card">
+    <div style="font-weight:600;margin-bottom:6px">Проверь чек</div>
+    <div class="row" style="margin-bottom:6px"><input id="rc_store" value="${esc(r.store)}" placeholder="Магазин"><input id="rc_date" type="date" value="${esc(r.date)}"></div>
+    ${r.items.map((it, n) => `<div class="ritem"><input type="checkbox" ${it.keep === false ? "" : "checked"} onchange="RCPT.items[${n}].keep=this.checked">
+      <div style="flex:1"><input type="text" value="${esc(it.ru && it.ru !== "?" ? it.ru : "")}" placeholder="${esc(it.he || "")}" onchange="RCPT.items[${n}].ru=this.value">
+      <div class="muted" style="font-size:12px" dir="rtl">${esc(it.he || "")}${it.food ? "" : " · не еда, в «Дома» не попадёт"}</div></div>
+      <span style="white-space:nowrap">${it.qty && it.qty != 1 ? esc(it.qty) + " " + esc(it.unit || "") + " · " : ""}${money(it.price)}</span></div>`).join("")}
+    <div class="row" style="margin-top:8px"><span>Итого</span><input id="rc_total" type="number" step="0.01" value="${r.total ?? ""}" style="max-width:120px"></div>
+    <div class="row" style="margin-top:10px"><button class="btn" onclick="$('rcptbox').innerHTML=''">Отмена</button><button class="btn primary" onclick="saveReceipt()">Сохранить</button></div>
+    <div class="muted" style="margin-top:6px">Сохранение: продукты попадут в «Дома», совпадающие пункты списка отметятся купленными${/мани/i.test(r.store) ? ", цены Мании обновятся" : ""}, сумма пойдёт в траты недели.</div></div>`;
+}
+window.saveReceipt = async () => {
+  const body = {...RCPT, store: $("rc_store").value, date: $("rc_date").value, total: parseFloat($("rc_total").value)};
+  const r = await api("api/receipt/confirm", {method: "POST", body: JSON.stringify(body)});
+  $("rcptbox").innerHTML = "";
+  toast(`Сохранено ✓ В «Дома»: ${r.pantry.length}` + (r.ticked.length ? `, отмечено в списке: ${r.ticked.length}` : "") + (r.mania_prices.length ? `, цены Мании: ${r.mania_prices.length}` : ""));
+  loadShopping();
+};
 loadRecipes();
 loadStatus();
 </script>
