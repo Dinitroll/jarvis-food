@@ -8,6 +8,7 @@ import datetime
 import ftplib
 import gzip
 import html
+import html.parser
 import io
 import json
 import logging
@@ -28,7 +29,7 @@ from ha import HAClient
 from recipes import RecipeBook
 import vocab
 import sources
-from pantry import Pantry
+from pantry import Pantry, fmt_amount
 from planner import Planner, menu_start, MEAL_NAMES, product_name
 import random
 import socket
@@ -1076,20 +1077,15 @@ RECEIPT_PROMPT = """Это фото кассового чека из израи�
 Если строка неразборчива — всё равно добавь её с he и ru="?"."""
 
 
-def recognize_receipt(image):
-    need_ha()
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    folder = os.path.join(MEDIA_DIR, "jarvis_food", "receipts")
-    os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, f"{stamp}.jpg")
-    with open(path, "wb") as fh:
-        fh.write(image)
+def _ai_receipt(stamp, attachment=None, text=None):
     entity = ai_task_entity()
-    resp = HA.call_service("ai_task", "generate_data", {
-        "task_name": f"receipt {stamp}", "instructions": RECEIPT_PROMPT, "entity_id": entity,
-        "attachments": [{"media_content_id": f"media-source://media_source/local/jarvis_food/receipts/{stamp}.jpg",
-                         "media_content_type": "image/jpeg"}],
-    }, return_response=True, timeout=150)
+    instructions = RECEIPT_PROMPT
+    if text:
+        instructions += "\n\nЧек пришёл ссылкой, вот текст страницы чека (иврит):\n" + text[:30000]
+    payload = {"task_name": f"receipt {stamp}", "instructions": instructions, "entity_id": entity}
+    if attachment:
+        payload["attachments"] = [attachment]
+    resp = HA.call_service("ai_task", "generate_data", payload, return_response=True, timeout=180)
     data = parse_ai_json((resp or {}).get("data"))
     items = []
     for it in data.get("items") or []:
@@ -1098,8 +1094,109 @@ def recognize_receipt(image):
         items.append({**it, "ru": ru, "category": cat, "food": cat in vocab.FOOD_CATEGORIES or cat == "Другое"})
     result = {"id": stamp, "store": data.get("store") or "", "date": data.get("date") or datetime.date.today().isoformat(),
               "total": to_float(data.get("total")), "items": items}
+    result["matches"] = receipt_matches(items)
     meta_set("receipt_" + stamp, result)
     return result
+
+
+def _save_receipt_file(stamp, content, ext):
+    folder = os.path.join(MEDIA_DIR, "jarvis_food", "receipts")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, f"{stamp}.{ext}"), "wb") as fh:
+        fh.write(content)
+    mime = {"jpg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}[ext]
+    return {"media_content_id": f"media-source://media_source/local/jarvis_food/receipts/{stamp}.{ext}",
+            "media_content_type": mime}
+
+
+def recognize_receipt(content, content_type="image/jpeg"):
+    need_ha()
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    ext = "pdf" if "pdf" in (content_type or "") or content[:4] == b"%PDF" else "jpg"
+    return _ai_receipt(stamp, attachment=_save_receipt_file(stamp, content, ext))
+
+
+class _TextOfPage(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts, self.links, self._skip = [], [], 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript"):
+            self._skip += 1
+        a = dict(attrs)
+        for key in ("href", "src", "data"):
+            if a.get(key):
+                self.links.append(a[key])
+        if tag in ("tr", "div", "p", "br", "li", "table"):
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript") and self._skip:
+            self._skip -= 1
+        if tag in ("td", "th"):
+            self.parts.append(" | ")
+
+    def handle_data(self, data):
+        if not self._skip and data.strip():
+            self.parts.append(data.strip() + " ")
+
+
+def _http_get(url):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "Accept-Language": "he,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=40) as resp:
+        return resp.read(), resp.headers.get("Content-Type", ""), resp.geturl()
+
+
+def recognize_receipt_url(url):
+    """A digital receipt sent as a link (SMS from the store): a page, a PDF or a picture."""
+    need_ha()
+    url = (url or "").strip()
+    match = re.search(r"https?://\S+", url)
+    if not match:
+        raise ValueError("это не ссылка")
+    url = match.group(0).rstrip(").,")
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    body, ctype, final = _http_get(url)
+    for _hop in range(2):
+        if "pdf" in ctype or body[:4] == b"%PDF":
+            return _ai_receipt(stamp, attachment=_save_receipt_file(stamp, body, "pdf"))
+        if ctype.startswith("image/"):
+            return _ai_receipt(stamp, attachment=_save_receipt_file(stamp, body, "png" if "png" in ctype else "jpg"))
+        page = _TextOfPage()
+        page.feed(body.decode("utf-8", "replace"))
+        text = re.sub(r"[ \t]+", " ", "".join(page.parts))
+        text = re.sub(r"\n\s*\n+", "\n", text).strip()
+        if len(re.findall(r"\d+\.\d\d", text)) >= 3:
+            return _ai_receipt(stamp, text=text)
+        # an empty shell: follow a PDF / receipt link or iframe inside it
+        nxt = next((l for l in page.links if re.search(r"\.pdf|pdf|receipt|invoice|kabala|document|download", l, re.I)), None)
+        if not nxt:
+            break
+        body, ctype, final = _http_get(urllib.parse.urljoin(final, nxt))
+    raise RuntimeError("страница чека открывается только в браузере — сделай скриншот чека и загрузи его как фото, "
+                       "или пришли мне ссылку, посмотрю, как её прочитать")
+
+
+def receipt_matches(items):
+    """What each receipt line means for the shopping list: tick / correct the amount / new."""
+    try:
+        listed = shopping_items() if HA is not None else []
+    except Exception:  # pylint: disable=broad-except
+        listed = []
+    out = []
+    for it in items:
+        keys = {_list_key(it.get("ru") or ""), _list_key(it.get("he") or "")} - {""}
+        hit = next((i for i in listed if _key_match(_list_key(i["summary"].split(" — ")[0]), keys)), None)
+        out.append({"list": hit["summary"] if hit else None,
+                    "state": ("bought" if hit.get("status") == "completed" else "open") if hit else "new"})
+    return out
+
+
+def _key_match(key, keys):
+    return bool(key) and any(key == b or key.startswith(b) or b.startswith(key) for b in keys)
 
 
 def confirm_receipt(data):
@@ -1112,7 +1209,12 @@ def confirm_receipt(data):
         when = datetime.datetime.now()
     total = to_float(data.get("total")) or round(sum(to_float(i.get("price")) or 0 for i in items), 2)
     PANTRY.save_receipt(store, when.isoformat(timespec="seconds"), total, items)
-    to_pantry, mania = [], []
+    to_pantry, mania, ticked, corrected = [], [], [], []
+    listed = shopping_items() if HA is not None else []
+    from_list = meta_get("pantry_uids", {}) or {}
+    pantry_rows = {r["id"]: r for r in PANTRY.items()}
+    used_uids = set()
+    recent = datetime.datetime.now() - datetime.timedelta(days=3)
     for it in items:
         name = it.get("ru") if it.get("ru") and it["ru"] != "?" else it.get("he")
         qty = f"{it.get('qty') or ''} {it.get('unit') or ''}".strip()
@@ -1120,39 +1222,49 @@ def confirm_receipt(data):
         unit = it.get("amount_unit") if it.get("amount_unit") in ("кг", "л", "шт") else None
         if amount is None or unit is None:
             amount, unit = None, None
-        if PANTRY.add(name, qty="" if amount is not None else qty, source=f"чек {store}".strip(),
-                      price=to_float(it.get("price")), amount=amount, unit=unit, size=it.get("size") if unit == "шт" else None):
-            to_pantry.append(name)
+        keys = {_list_key(it.get("ru") or ""), _list_key(it.get("he") or "")} - {""}
+        hit = next((i for i in listed if i["uid"] not in used_uids
+                    and _key_match(_list_key(i["summary"].split(" — ")[0]), keys)), None)
+        row = None
+        if hit:
+            used_uids.add(hit["uid"])
+            if hit.get("status") == "completed":
+                row = pantry_rows.get(from_list.get(hit["uid"]))  # ticked earlier: its stock row
+        if row is None:
+            # ticked earlier and already archived: a fresh row from the list with the same name
+            row = next((r for r in pantry_rows.values() if r.get("source") == "список"
+                        and r.get("added_at", "") >= recent.isoformat() and _key_match(_list_key(r["name"]), keys)
+                        and (not hit or hit.get("status") == "completed")), None)
+        if row is not None:
+            # the receipt knows best how much came home
+            if amount is not None and (row.get("amount") != amount or row.get("unit") != unit):
+                PANTRY.set_amount(row["id"], amount, unit)
+                corrected.append(f"{row['name']}: {fmt_amount(row.get('amount'), row.get('unit')) or '?'} → {fmt_amount(amount, unit)}")
+            pantry_rows.pop(row["id"], None)
+        else:
+            pid = PANTRY.add(name, qty="" if amount is not None else qty, source=f"чек {store}".strip(),
+                             price=to_float(it.get("price")), amount=amount, unit=unit,
+                             size=it.get("size") if unit == "шт" else None)
+            if pid:
+                to_pantry.append(name)
+            if hit and hit.get("status") != "completed":
+                HA.call_service("todo", "update_item", {"item": hit["uid"], "status": "completed"},
+                                {"entity_id": SHOP_ENTITY})
+                ticked.append(hit["summary"])
+                from_list[hit["uid"]] = None  # in stock already, from the receipt
+                seen = meta_get("done_seen", {}) or {}
+                seen[hit["uid"]] = now_iso()
+                meta_set("done_seen", seen)
         own = [x.lower() for x in (meta_get("own_stores", ["Мания"]) or [])]
         if (store.lower() in own or "мани" in store.lower()) and it.get("ru") and it["ru"] != "?":
-            unit = it.get("unit") or "шт"
+            punit = it.get("unit") or "шт"
             price = to_float(it.get("unit_price")) or (
                 (to_float(it.get("price")) or 0) / (to_float(it.get("qty")) or 1))
             if price:
-                manual_set(it["ru"], round(price, 2), unit, store if store.lower() in own else "Мания")
+                manual_set(it["ru"], round(price, 2), punit, store if store.lower() in own else "Мания")
                 mania.append(it["ru"])
-    ticked = []
-    if HA is not None:
-        bought = {_list_key(i.get("ru") or "") for i in items} | {_list_key(i.get("he") or "") for i in items}
-        bought.discard("")
-        for item in shopping_items():
-            if item.get("status") == "completed":
-                continue
-            key = _list_key(item["summary"].split(" — ")[0])
-            if key and any(key == b or key.startswith(b) or b.startswith(key) for b in bought):
-                HA.call_service("todo", "update_item", {"item": item["uid"], "status": "completed"},
-                                {"entity_id": SHOP_ENTITY})
-                ticked.append(item["summary"])
-                seen = meta_get("done_seen", {}) or {}
-                seen[item["uid"]] = now_iso()
-                meta_set("done_seen", seen)
-        if ticked:
-            added = meta_get("pantry_uids", {}) or {}
-            for item in shopping_items():
-                if item["summary"] in ticked:
-                    added[item["uid"]] = None  # already in pantry from the receipt
-            meta_set("pantry_uids", added)
-    return {"pantry": to_pantry, "ticked": ticked, "mania_prices": mania, "total": total,
+    meta_set("pantry_uids", from_list)
+    return {"pantry": to_pantry, "ticked": ticked, "corrected": corrected, "mania_prices": mania, "total": total,
             "spending": spending()}
 
 
@@ -1853,7 +1965,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         qs = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
         ctype = self.headers.get("Content-Type", "")
-        data = {} if ctype.startswith(("image/", "audio/")) else self._body()
+        data = {} if ctype.startswith(("image/", "audio/", "application/pdf")) else self._body()
         try:
             if url.path == "/api/refresh":
                 if _state["running"]:
@@ -1930,9 +2042,15 @@ class Handler(BaseHTTPRequestHandler):
                     log.exception("plan action failed")
                     return self._send(500, {"error": str(exc)})
                 return self._send(400, {"error": "неизвестное действие"})
+            if url.path == "/api/receipt/url":
+                try:
+                    return self._send(200, recognize_receipt_url(data.get("url", "")))
+                except Exception as exc:  # pylint: disable=broad-except
+                    log.exception("receipt link failed")
+                    return self._send(502, {"error": str(exc)})
             if url.path == "/api/receipt":
                 try:
-                    return self._send(200, recognize_receipt(self._raw()))
+                    return self._send(200, recognize_receipt(self._raw(), self.headers.get("Content-Type", "")))
                 except Exception as exc:  # pylint: disable=broad-except
                     log.exception("receipt failed")
                     return self._send(502, {"error": str(exc)})

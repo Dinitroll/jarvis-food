@@ -196,7 +196,8 @@
   <div class="row">
     <button class="btn" id="shclear">Убрать купленное</button>
     <button class="btn" id="shall" style="flex:none;color:var(--danger)">Удалить все</button>
-    <label class="btn primary" style="text-align:center;flex:none">📷 Чек<input type="file" accept="image/*" capture="environment" id="rcpt" style="display:none"></label>
+    <label class="btn primary" style="text-align:center;flex:none">📷 Чек<input type="file" accept="image/*,application/pdf" id="rcpt" style="display:none"></label>
+    <button class="btn" style="flex:none" id="rcptlink">🔗</button>
   </div>
   <div id="rcptbox"></div>
   <div class="muted" style="margin:8px 0 14px">Удалить пункт — долгое нажатие. 📖 — добавлено из рецепта, 🗓 — из меню. Отмеченное купленным само уходит в историю на следующий день. Это тот же «Список покупок», что в Home Assistant и у Джарвиса.</div>
@@ -1030,10 +1031,21 @@ $("rcpt").onchange = async (e) => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
   $("rcptbox").innerHTML = '<div class="card empty">📷 Читаю чек… это 15–30 секунд</div>';
   try {
-    const img = await shrink(f);
-    const res = await fetch("api/receipt", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: img});
+    const pdf = f.type === "application/pdf";
+    const img = pdf ? f : await shrink(f);
+    const res = await fetch("api/receipt", {method: "POST", headers: {"Content-Type": pdf ? "application/pdf" : "image/jpeg"}, body: img});
     const j = await res.json(); if (!res.ok) throw new Error(j.error || res.status);
     RCPT = j; renderReceipt();
+  } catch (err) { $("rcptbox").innerHTML = `<div class="card">Не получилось прочитать чек: ${esc(err.message)}</div>`; }
+};
+$("rcptlink").onclick = async () => {
+  let url = "";
+  try { url = (await navigator.clipboard.readText()) || ""; } catch (e) {}
+  if (!/^https?:\/\//.test(url.trim())) url = prompt("Вставь ссылку на чек (из SMS магазина):", "") || "";
+  if (!url.trim()) return;
+  $("rcptbox").innerHTML = '<div class="card empty">🔗 Открываю чек по ссылке… это 15–40 секунд</div>';
+  try {
+    RCPT = await api("api/receipt/url", {method: "POST", body: JSON.stringify({url})}); renderReceipt();
   } catch (err) { $("rcptbox").innerHTML = `<div class="card">Не получилось прочитать чек: ${esc(err.message)}</div>`; }
 };
 function shrink(file) {
@@ -1056,7 +1068,8 @@ function renderReceipt() {
     <div class="row" style="margin-bottom:6px"><input id="rc_store" value="${esc(r.store)}" placeholder="Магазин"><input id="rc_date" type="date" value="${esc(r.date)}"></div>
     ${r.items.map((it, n) => `<div class="ritem"><input type="checkbox" ${it.keep === false ? "" : "checked"} onchange="RCPT.items[${n}].keep=this.checked">
       <div style="flex:1"><input type="text" value="${esc(it.ru && it.ru !== "?" ? it.ru : "")}" placeholder="${esc(it.he || "")}" onchange="RCPT.items[${n}].ru=this.value">
-      <div class="muted" style="font-size:12px" dir="rtl">${esc(it.he || "")}${it.food ? "" : " · не еда, на склад не попадёт"}</div></div>
+      <div class="muted" style="font-size:12px"><span dir="rtl">${esc(it.he || "")}</span>${it.food ? "" : " · не еда"}${(() => { const m = (r.matches || [])[n] || {};
+        return m.state === "bought" ? ` · <span style="color:var(--accent)">✓ уже отмечено — сверю количество</span>` : m.state === "open" ? ` · <span style="color:var(--accent)">отмечу в списке</span>` : " · новое → на склад"; })()}</div></div>
       <span style="white-space:nowrap">${it.qty && it.qty != 1 ? esc(it.qty) + " " + esc(it.unit || "") + " · " : ""}${money(it.price)}</span></div>`).join("")}
     <div class="row" style="margin-top:8px"><span>Итого</span><input id="rc_total" type="number" step="0.01" value="${r.total ?? ""}" style="max-width:120px"></div>
     <div class="row" style="margin-top:10px"><button class="btn" onclick="$('rcptbox').innerHTML=''">Отмена</button><button class="btn primary" onclick="saveReceipt()">Сохранить</button></div>
@@ -1066,7 +1079,7 @@ window.saveReceipt = async () => {
   const body = {...RCPT, store: $("rc_store").value, date: $("rc_date").value, total: parseFloat($("rc_total").value)};
   const r = await api("api/receipt/confirm", {method: "POST", body: JSON.stringify(body)});
   $("rcptbox").innerHTML = "";
-  toast(`Сохранено ✓ На склад: ${r.pantry.length}` + (r.ticked.length ? `, отмечено в списке: ${r.ticked.length}` : "") + (r.mania_prices.length ? `, цены своего магазина: ${r.mania_prices.length}` : ""));
+  toast(`Сохранено ✓ На склад: ${r.pantry.length}` + (r.ticked.length ? `, отмечено в списке: ${r.ticked.length}` : "") + ((r.corrected || []).length ? `, поправлено по чеку: ${r.corrected.join("; ")}` : "") + (r.mania_prices.length ? `, цены своего магазина: ${r.mania_prices.length}` : ""));
   loadShopping();
 };
 
