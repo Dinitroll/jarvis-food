@@ -948,16 +948,33 @@ window.pantryStep = async (id, amount, step, unit) => {
   loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({set: id, amount: Math.max(0, v), unit})}));
   if (v <= 0) toast("Закончилось — убрано");
 };
-window.pantryEdit = async (id) => {
-  const it = (window.PITEMS || {})[id] || {}; const amount = it.amount, unit = it.unit || "", name = it.name || "";
-  const hint = unit ? `${amount} ${unit}` : "например: 2 кг, 1.5 л, 6 шт";
-  const t = prompt(`Сколько «${name}» дома? (${hint})`, unit ? String(amount).replace(".", ",") + " " + unit : "");
-  if (t === null) return;
-  const m = t.replace(",", ".").match(/([\d.]+)\s*(кг|г|гр|л|мл|шт|бут\S*|бан\S*|пач\S*|уп\S*)?/i);
-  if (!m) { toast("Не понял количество"); return; }
-  let v = parseFloat(m[1]), u = (m[2] || unit || "шт").toLowerCase();
-  if (u === "г" || u === "гр") { v /= 1000; u = "кг"; } else if (u === "мл") { v /= 1000; u = "л"; } else if (!["кг", "л"].includes(u)) u = "шт";
-  loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({set: id, amount: v, unit: u})}));
+window.pantryEdit = (id) => {
+  const it = (window.PITEMS || {})[id] || {}; const unit = it.unit || "", name = it.name || "";
+  const cur = unit ? String(it.amount).replace(".", ",") + " " + unit : "";
+  const box = document.createElement("div");
+  box.style.cssText = "position:fixed;inset:0;background:#0007;z-index:50;display:flex;align-items:center;justify-content:center;padding:16px";
+  box.innerHTML = `<div class="card" style="width:100%;max-width:360px;margin:0">
+    <b>Сколько «${esc(name)}»?</b>
+    <input id="pe_val" value="${esc(cur)}" placeholder="например: 1 кг, 1.5 л, 6 шт" style="width:100%;margin:10px 0 6px" inputmode="decimal">
+    <div class="chips" id="pe_units">${["кг", "г", "л", "мл", "шт"].map((u) => `<button type="button" data-u="${u}">${u}</button>`).join("")}</div>
+    <label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input type="checkbox" id="pe_learn" ${it.check ? "checked" : ""}> Всегда так — запомнить как одну упаковку</label>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" id="pe_no">Отмена</button><button class="btn primary" id="pe_ok">Сохранить</button></div></div>`;
+  document.body.appendChild(box);
+  const inp = box.querySelector("#pe_val"); inp.focus();
+  box.querySelector("#pe_units").onclick = (e) => { const u = e.target.dataset.u; if (!u) return;
+    const n = (inp.value.match(/[\d.,]+/) || ["1"])[0]; inp.value = n + " " + u; };
+  box.querySelector("#pe_no").onclick = () => box.remove();
+  box.onclick = (e) => { if (e.target === box) box.remove(); };
+  box.querySelector("#pe_ok").onclick = async () => {
+    const m = inp.value.replace(",", ".").match(/([\d.]+)\s*(кг|г|гр|л|мл|шт|бут\S*|бан\S*|пач\S*|уп\S*)?/i);
+    if (!m) { toast("Не понял количество"); return; }
+    let v = parseFloat(m[1]), u = (m[2] || unit || "шт").toLowerCase();
+    if (u === "г" || u === "гр") { v /= 1000; u = "кг"; } else if (u === "мл") { v /= 1000; u = "л"; } else if (!["кг", "л"].includes(u)) u = "шт";
+    const learn = box.querySelector("#pe_learn").checked;
+    box.remove();
+    loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({set: id, amount: v, unit: u, learn})}));
+    if (learn) toast(`Запомнил: «${name}» — ${m[1]} ${m[2] || u}`);
+  };
 };
 window.pantryRemove = async (id) => { loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({remove: id})})); toast("Убрано"); };
 $("pform").onsubmit = async (e) => {

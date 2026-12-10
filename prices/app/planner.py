@@ -123,6 +123,9 @@ class Planner:
         {'size', 'unit', 'label'}; None when it is sold by weight or unknown."""
         if not hebrew:
             return None
+        mine = self.learned(hebrew) if getattr(self, "learned", None) else None
+        if mine:
+            return {"size": mine["size"], "unit": mine["unit"], "label": pack_label(mine["size"], mine["unit"])}
         if hebrew in PACK_OVERRIDES:
             size, unit = PACK_OVERRIDES[hebrew]
             return {"size": size, "unit": unit, "label": pack_label(size, unit)}

@@ -1219,6 +1219,34 @@ def plan_swap(n, meal, recipe_id=None):
     return save_plan(plan)
 
 
+def learned_packs():
+    return meta_get("learned_packs") or {}
+
+
+def learn_pack(name, size, unit):
+    """'Всегда так': the user's own pack size for a product, by Russian and Hebrew name."""
+    if not unit or unit not in ("кг", "л", "шт") or not size or size <= 0:
+        return
+    packs = learned_packs()
+    keys = {vocab.canonical(name).lower(), name.strip().lower()}
+    he = vocab.lookup(name)
+    if he:
+        keys.add("he:" + he)
+    for k in keys:
+        packs[k] = {"size": size, "unit": unit}
+    meta_set("learned_packs", packs)
+    if PLANNER:
+        PLANNER.reset_caches()
+
+
+def pack_for_name(name):
+    packs = learned_packs()
+    for k in (name.strip().lower(), vocab.canonical(name).lower()):
+        if k in packs:
+            return packs[k]
+    return PLANNER.pack_for(vocab.lookup(name) or "") if PLANNER else None
+
+
 def store_hint(entry, settings):
     offer = best_offer(entry.get("he"))
     hint = f"{offer['chain']}, от {offer['price']:g} ₪" if offer else ""
@@ -1684,7 +1712,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, chains_info())
             if url.path == "/api/pack":
                 names = [n.strip() for n in qs.get("q", "").split(",") if n.strip()]
-                return self._send(200, {n: PLANNER.pack_for(vocab.lookup(n) or ru_to_he(n)[0]) for n in names})
+                return self._send(200, {n: pack_for_name(n) for n in names})
             if url.path == "/api/test_chain":
                 chain = qs.get("chain", "")
                 started = time.time()
@@ -1881,6 +1909,10 @@ class Handler(BaseHTTPRequestHandler):
                     PANTRY.remove(data["remove"])
                 if data.get("set"):
                     PANTRY.set_amount(data["set"], to_float(data.get("amount")), data.get("unit"))
+                    if data.get("learn") and to_float(data.get("amount")):
+                        row = next((i for i in PANTRY.items() if i["id"] == int(data["set"])), None)
+                        if row:
+                            learn_pack(row["name"], to_float(data["amount"]), data.get("unit"))
                 if data.get("used"):
                     PANTRY.remove_names(data["used"] if isinstance(data["used"], list) else [data["used"]])
                 return self._send(200, {"items": PANTRY.items(), "spending": spending()})
@@ -1966,7 +1998,8 @@ def main():
     BOOK = RecipeBook(DATA_DIR, db, meta_get, meta_set)
     PANTRY = Pantry(db, _db_lock)
     PLANNER = Planner(BOOK, search, PANTRY, lambda: [])
-    PANTRY.pack_lookup = lambda name: PLANNER.pack_for(vocab.lookup(name) or "")
+    PANTRY.pack_lookup = pack_for_name
+    PLANNER.learned = lambda he: learned_packs().get("he:" + he)
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:  # s6-overlay keeps the container env here, not in our env
         try:
