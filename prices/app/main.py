@@ -844,6 +844,11 @@ def enrich_items(items):
     item_descriptions(items)
     for item in items:
         item["category"] = vocab.category_of(item["summary"].split(" — ")[0])
+        # a product from a recipe or the menu is food even if the dictionary doesn't know it
+        if item["category"] == "Другое" and "меню:" in (item.get("description") or "") + "" or \
+                item["category"] == "Другое" and "для:" in (item.get("description") or ""):
+            item["category"] = "Крупы и бакалея"
+        item["group"] = vocab.shop_group(item["category"])
         desc = item.get("description") or ""
         match = re.search(r"(для|меню):\s*(.+)$", desc)
         item["source"] = ("menu" if match.group(1) == "меню" else "recipe") if match else None
@@ -1003,7 +1008,7 @@ def recognize_receipt(image):
     for it in data.get("items") or []:
         ru = (it.get("ru") or "").strip()
         cat = vocab.category_of(ru) if ru and ru != "?" else vocab.category_of(it.get("he") or "")
-        items.append({**it, "ru": ru, "category": cat, "food": cat not in ("Химия и гигиена", "Аптека")})
+        items.append({**it, "ru": ru, "category": cat, "food": cat in vocab.FOOD_CATEGORIES or cat == "Другое"})
     result = {"id": stamp, "store": data.get("store") or "", "date": data.get("date") or datetime.date.today().isoformat(),
               "total": to_float(data.get("total")), "items": items}
     meta_set("receipt_" + stamp, result)

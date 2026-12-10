@@ -702,9 +702,10 @@ window.startTimer = (btn, min) => {
 };
 
 // ---------- shopping ----------
-const CAT_ORDER = ["Овощи и фрукты", "Хлеб", "Молочное и яйца", "Мясо и рыба", "Крупы и бакалея", "Сладкое и напитки", "Химия и гигиена", "Аптека", "Другое"];
+const CAT_ORDER = ["Овощи и фрукты", "Хлеб", "Молочное и яйца", "Мясо и рыба", "Крупы и бакалея", "Сладкое и напитки", "Химия", "Уход", "Для дома", "Детское", "Для животных", "Аптека", "Другое"];
+const SHOP_ORDER = ["Продукты", "Химия", "Уход", "Для дома", "Детское", "Для животных", "Аптека", "Другое"];
 const CAT_ICON = {"Овощи и фрукты": "🥕", "Хлеб": "🍞", "Молочное и яйца": "🥛", "Мясо и рыба": "🍗", "Крупы и бакалея": "🌾",
-  "Сладкое и напитки": "🍪", "Химия и гигиена": "🧴", "Аптека": "💊", "Другое": "🛒", "Куплено": "✓"};
+  "Сладкое и напитки": "🍪", "Химия": "🧽", "Уход": "🧴", "Для дома": "🧻", "Детское": "🍼", "Для животных": "🐾", "Аптека": "💊", "Другое": "🛒", "Продукты": "🥕", "Куплено": "✓"};
 function shopRow(i) {
   const src = i.source === "recipe" ? `<span class="src" title="Из рецепта: ${esc(i.source_name)}">📖 ${esc(i.source_name)}</span>`
     : i.source === "menu" ? `<span class="src" title="Из меню">🗓 меню</span>` : "";
@@ -720,10 +721,10 @@ async function loadShopping(data) {
     const items = data || await api("api/shopping");
     const groups = {};
     for (const i of items) {
-      const key = i.status === "completed" ? "Куплено" : (i.category || "Другое");
+      const key = i.status === "completed" ? "Куплено" : (i.group || "Другое");
       (groups[key] = groups[key] || []).push(i);
     }
-    const order = [...CAT_ORDER, "Куплено"].filter((k) => groups[k]);
+    const order = [...SHOP_ORDER, "Куплено"].filter((k) => groups[k]);
     $("shlist").innerHTML = order.map((k) =>
       `<div class="cathead">${CAT_ICON[k] || ""} ${esc(k)} <span style="font-weight:400">· ${groups[k].length}</span></div>` + groups[k].map(shopRow).join("")
     ).join("") || '<div class="empty">Список пуст</div>';
