@@ -1054,7 +1054,7 @@ def jarvis_action(action, data):
     if action == "generate_recipe":
         return BOOK.summary(generate_recipe(data.get("name", "")))
     if action == "recipes_list":
-        return [r["name"] for r in BOOK.all()]
+        return [f"{r['name']} — {r['minutes']} мин; {', '.join(BOOK.flags(r))}" for r in BOOK.all()]
     if action == "add_recipe":
         recipe = data.get("recipe")
         if isinstance(recipe, str):

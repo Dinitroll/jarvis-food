@@ -132,6 +132,15 @@
     <div id="suggest"></div>
     <input id="rsearch" placeholder="🔍 Найти блюдо: ризотто, плов…" autocomplete="off" style="margin-bottom:10px">
     <div class="chips" id="rfilter"></div>
+    <div class="chips" id="rflags" style="flex-wrap:wrap"></div>
+    <div class="row" style="margin-bottom:10px">
+      <select id="rsort">
+        <option value="">Порядок по умолчанию</option>
+        <option value="fast">Сначала быстрые</option>
+        <option value="few">Меньше продуктов</option>
+        <option value="name">По названию</option>
+      </select>
+    </div>
     <div class="grid" id="rgrid"></div>
   </div>
   <div id="rdetail" style="display:none"></div>
@@ -524,21 +533,39 @@ function toast(text) {
 }
 
 // ---------- recipes ----------
-let RECIPES = [], RFILTER = "все";
+let RECIPES = [], RFILTER = "все", RFLAGS = [], RSORT = "";
 const TAGS = ["все", "суп", "второе", "завтрак", "салат", "мои"];
+const FLAGS = [["быстрые", "⚡ Быстрые (до 30 мин)"], ["лёгкие", "🥗 Диетические"], ["мясные", "🥩 Мясные"],
+  ["с курицей", "🍗 С курицей"], ["говядина и фарш", "🐄 Говядина и фарш"], ["рыба", "🐟 Рыба"],
+  ["вегетарианские", "🌱 Вегетарианские"], ["веганские", "🥦 Веганские"], ["бюджетные", "💰 Бюджетные"],
+  ["на 2 дня", "📅 На 2 дня"], ["без духовки", "🔥 Без духовки"], ["в духовке", "♨️ В духовке"],
+  ["мультиварка / аэрогриль", "🍲 Мультиварка / аэрогриль"]];
+const FLAG_ICON = Object.fromEntries(FLAGS.map(([k, l]) => [k, l.split(" ")[0]]));
 const photoUrl = (id, v) => "api/photo?id=" + encodeURIComponent(id) + (v ? "&v=" + v : "");
 async function loadRecipes() {
   RECIPES = await api("api/recipes");
   $("rfilter").innerHTML = TAGS.map((t) => `<button data-t="${t}" class="${t === RFILTER ? "on" : ""}">${t}</button>`).join("");
+  $("rflags").innerHTML = FLAGS.map(([k, l]) => `<button data-f="${esc(k)}" class="${RFLAGS.includes(k) ? "on" : ""}">${esc(l)}</button>`).join("");
   renderGrid();
 }
 $("rfilter").onclick = (e) => { if (e.target.dataset.t) { RFILTER = e.target.dataset.t; loadRecipes(); } };
+$("rflags").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const f = b.dataset.f; RFLAGS = RFLAGS.includes(f) ? RFLAGS.filter((x) => x !== f) : [...RFLAGS, f];
+  b.classList.toggle("on"); renderGrid();
+};
+$("rsort").onchange = () => { RSORT = $("rsort").value; renderGrid(); };
 const norm = (t) => String(t || "").toLowerCase().replace(/ё/g, "е").trim();
 function renderGrid() {
   const q = norm($("rsearch").value);
-  const list = RECIPES.filter((r) => (q ? norm(r.name).includes(q) || q.split(/\s+/).every((w) => norm(r.name).includes(w))
+  let list = RECIPES.filter((r) => (q ? norm(r.name).includes(q) || q.split(/\s+/).every((w) => norm(r.name).includes(w))
     : RFILTER === "все" || (RFILTER === "мои" ? r.user : (r.tags || []).includes(RFILTER))));
-  let html = list.map(rcard).join("");
+  if (RFLAGS.length) list = list.filter((r) => RFLAGS.every((f) => (r.flags || []).includes(f)));
+  if (RSORT === "fast") list = [...list].sort((a, b) => a.minutes - b.minutes);
+  if (RSORT === "few") list = [...list].sort((a, b) => (a.n_ingredients || 0) - (b.n_ingredients || 0));
+  if (RSORT === "name") list = [...list].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+  let html = list.map((r) => rcard(r)).join("");
+  if (!list.length && RFLAGS.length) html = '<div class="empty" style="grid-column:1/-1">Под все отмеченные фильтры ничего нет. Сними один из них или создай рецепт с ИИ.</div>';
   if (q.length >= 3 && !list.some((r) => norm(r.name) === q)) {
     html += `<div class="card" style="grid-column:1/-1">
       <div>${list.length ? "Нет точно такого? " : ""}«${esc($("rsearch").value.trim())}» ${list.length ? "" : "нет в базе."}</div>
@@ -547,18 +574,10 @@ function renderGrid() {
   }
   $("rgrid").innerHTML = html || '<div class="empty">Пусто</div>';
 }
-$("rsearch").oninput = renderGrid;
-window.generateRecipe = async () => {
-  const name = $("rsearch").value.trim(); if (!name) return;
-  const b = $("genbtn"); b.disabled = true; b.textContent = "Claude пишет рецепт… секунд 20–40";
-  try {
-    const r = await api("api/recipes/generate", {method: "POST", body: JSON.stringify({name})});
-    $("rsearch").value = ""; await loadRecipes(); openRecipe(r.id); toast("Рецепт сохранён в «мои» ✓");
-  } catch (e) { b.disabled = false; b.textContent = "✨ Попробовать ещё раз"; toast("Не получилось: " + e.message); }
-};
 function rcard(r, extra = "") {
   return `<div class="rcard" onclick="openRecipe('${esc(r.id)}')"><img loading="lazy" src="${photoUrl(r.id)}" alt="" onerror="this.style.visibility='hidden'">` +
-    `<div class="t">${esc(r.name)}</div><div class="m muted">${r.minutes} мин · ${r.days > 1 ? "на " + r.days + " дня" : r.servings + " порц."}${extra}</div></div>`;
+    `<div class="t">${esc(r.name)}</div><div class="m muted">${r.minutes} мин · ${r.days > 1 ? "на " + r.days + " дня" : r.servings + " порц."}` +
+    ` <span title="${esc((r.flags || []).join(", "))}">${(r.flags || []).filter((f) => ["быстрые", "лёгкие", "вегетарианские", "рыба", "бюджетные"].includes(f)).map((f) => FLAG_ICON[f]).join("")}</span>${extra}</div></div>`;
 }
 $("hform").onsubmit = async (e) => {
   e.preventDefault();

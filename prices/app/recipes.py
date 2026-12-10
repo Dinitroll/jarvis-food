@@ -55,6 +55,12 @@ GROUP_STEMS = {
 }
 
 
+MEAT_GROUPS = {"говядина", "курица", "фарш", "сосиски", "колбаса"}
+ANIMAL_GROUPS = {"яйца", "молоко", "творог", "сыр", "сметана", "сливки", "кефир", "сливочное масло", "майонез"}
+HEAVY_GROUPS = {"сливки", "майонез", "сосиски", "колбаса", "сливочное масло", "сухари"}
+PRICEY_GROUPS = {"говядина", "рыба", "сливки"}
+
+
 def _norm(text):
     return (text or "").lower().replace("ё", "е")
 
@@ -157,8 +163,54 @@ class RecipeBook:
             conn.execute("DELETE FROM user_recipes WHERE id=?", (rid,))
 
     @staticmethod
-    def summary(recipe):
-        return {k: recipe.get(k) for k in ("id", "name", "tags", "meals", "minutes", "servings", "days", "user")}
+    def flags(recipe):
+        """Diet and convenience labels worked out from the ingredients."""
+        ings = recipe.get("ingredients") or []
+        groups = {i.get("group") for i in ings}
+        main = {i.get("group") for i in ings if i.get("main")}
+        names = " ".join(_norm(i.get("name")) for i in ings)
+        meat = bool(groups & MEAT_GROUPS) or any(w in names for w in ("мяс", "бекон", "ветчин", "свин", "индейк"))
+        fish = "рыба" in groups or any(w in names for w in ("рыб", "лосос", "тунец", "тунц", "сельд", "креветк"))
+        animal = bool(groups & ANIMAL_GROUPS) or any(w in names for w in ("сыр", "сливочн", "мёд", "мед ", "сметан", "яйц"))
+        heavy = bool(groups & HEAVY_GROUPS) or any(w in names for w in ("майонез", "сливк", "бекон", "сухар"))
+        steps = " ".join(_norm(s.get("text")) for s in recipe.get("steps") or [])
+        fried = any(w in steps for w in ("обжарь в масле", "во фритюре", "панир"))
+        equipment = {_norm(e) for e in recipe.get("equipment") or []}
+        out = []
+        if (recipe.get("minutes") or 999) <= 30:
+            out.append("быстрые")
+        if meat:
+            out.append("мясные")
+        if "курица" in groups:
+            out.append("с курицей")
+        if groups & {"говядина", "фарш"}:
+            out.append("говядина и фарш")
+        if fish:
+            out.append("рыба")
+        if not meat and not fish:
+            out.append("вегетарианские")
+        if not meat and not fish and not animal:
+            out.append("веганские")
+        if not heavy and not fried and not (main & {"макароны", "мука", "хлеб", "колбаса", "сосиски"}):
+            out.append("лёгкие")
+        if not (groups & PRICEY_GROUPS):
+            out.append("бюджетные")
+        if (recipe.get("days") or 1) >= 2:
+            out.append("на 2 дня")
+        if any("духов" in e for e in equipment):
+            out.append("в духовке")
+        else:
+            out.append("без духовки")
+        if any("мультивар" in e or "аэрогрил" in e for e in equipment):
+            out.append("мультиварка / аэрогриль")
+        return out
+
+    @classmethod
+    def summary(cls, recipe):
+        out = {k: recipe.get(k) for k in ("id", "name", "tags", "meals", "minutes", "servings", "days", "user")}
+        out["flags"] = cls.flags(recipe)
+        out["n_ingredients"] = len([i for i in recipe.get("ingredients") or [] if i.get("main")])
+        return out
 
     # ---------------- what can I cook ----------------
     def suggest(self, have_text, dislikes=(), limit=6):
