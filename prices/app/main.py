@@ -29,6 +29,10 @@ OPTIONS_PATH = os.path.join(DATA_DIR, "options.json")
 PORT = int(os.environ.get("PORT", "8099"))
 UA = "Mozilla/5.0 (X11; Linux aarch64) JarvisFood/0.1"
 
+os.environ.setdefault("TZ", "Asia/Jerusalem")
+if hasattr(time, "tzset"):
+    time.tzset()
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("prices")
 
@@ -167,27 +171,34 @@ def to_float(value):
         return None
 
 
-FILE_RE = re.compile(r"(?i)^(pricefull|price|promofull|promo|stores?)(\d{13})-?(\d+)?-?(\d{12})?")
+FILE_RE = re.compile(r"(?i)^(pricefull|price|promofull|promo|stores?)(\d{13})(.*)$")
 
 
 def file_info(name):
-    """('pricefull', store_id or None, timestamp str) from a chain file name."""
-    base = os.path.basename(name)
+    """('pricefull' | 'price' | 'stores' | ..., store_id or None, timestamp)."""
+    base = os.path.basename(name).split(".")[0]
     match = FILE_RE.match(base)
     if not match:
         return None
     kind = match.group(1).lower()
-    store = match.group(3)
-    stamp = match.group(4) or ""
     if kind.startswith("store"):
         kind = "stores"
-        # Stores files often have only a timestamp after the chain id.
-        if store and len(store) == 12 and not stamp:
-            stamp, store = store, None
-    if not stamp:
-        digits = re.findall(r"\d{12}", base)
-        stamp = digits[-1] if digits else ""
-    return kind, (norm_id(store) if store else None), stamp
+    groups = [g for g in re.split(r"[-_]", match.group(3)) if g]
+    store = None
+    if groups and len(groups[0]) <= 4 and groups[0].isdigit():
+        store = norm_id(groups.pop(0))
+    stamp = "".join(g for g in groups if g.isdigit())
+    return kind, store, stamp
+
+
+# Israeli CBS locality codes, used by chains that write City as a number.
+CITY_CODES = {
+    "ראשון לציון": "8300", "חולון": "6600", "בת ים": "6200", "תל אביב": "5000",
+    "רמת גן": "8600", "גבעתיים": "6300", "נס ציונה": "7200", "רחובות": "8400",
+    "יבנה": "2660", "אשדוד": "70", "פתח תקווה": "7900", "באר יעקב": "2530",
+    "ירושלים": "3000", "חיפה": "4000", "באר שבע": "9000", "נתניה": "7400",
+    "ראש העין": "2640", "לוד": "7000", "רמלה": "8500", "אור יהודה": "2400",
+}
 
 
 # --------------------------------------------------------------------------
@@ -343,10 +354,14 @@ def select_stores(chain, opts):
         chosen = []
         for store in stores:
             hay = " ".join([store["city"] or "", store["address"] or "", store["name"] or ""])
+            city_field = norm_id(store["city"] or "")
             if explicit:
                 ok = store["store_id"] in explicit
             else:
-                ok = any(city in hay for city in cities)
+                ok = any(
+                    city in hay or city_field == CITY_CODES.get(city) or city_field == norm_id(city)
+                    for city in cities
+                )
             if ok:
                 chosen.append(store["store_id"])
         conn.executemany(
@@ -391,6 +406,7 @@ def refresh_chain(chain, opts, report):
     source = SOURCES[chain]()
     entries = source.list_files()
     report["files_listed"] = len(entries)
+    meta_set(f"files_{chain}", [e["name"] for e in entries])
 
     stores_entry = newest(entries, "stores")
     if stores_entry:
@@ -598,6 +614,12 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/manual":
                 with db() as conn:
                     return self._send(200, [dict(r) for r in conn.execute("SELECT * FROM manual ORDER BY store, name")])
+            if url.path == "/api/files":
+                names = meta_get("files_" + qs.get("chain", "osherad"), []) or []
+                match = qs.get("match", "").lower()
+                names = [n for n in names if match in n.lower()]
+                return self._send(200, {"count": len(names), "names": names[: int(qs.get("limit", 60))],
+                                        "parsed": [file_info(n) for n in names[:10]]})
             return self._send(404, {"error": "not found"})
         except Exception as exc:  # pylint: disable=broad-except
             log.exception("GET %s", self.path)
