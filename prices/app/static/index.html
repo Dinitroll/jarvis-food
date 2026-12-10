@@ -969,11 +969,24 @@ attachAc("padd", (inp, head, name) => { inp.value = head + cap(name) + ", "; inp
 $("pcook").onclick = async () => {
   if ($("psuggest").innerHTML) { $("psuggest").innerHTML = ""; $("pcook").textContent = "🍳 Что приготовить из того, что на складе"; return; }
   $("pcook").textContent = "✕ Скрыть подборку";
-  const r = await api("api/cook?have=__pantry__");
-  $("psuggest").innerHTML = r.recipes.length ? '<div class="grid" style="margin-bottom:14px">' + r.recipes.map((x) => rcard(x,
-      x.missing.length ? `<br><span style="color:var(--warn)">докупить: ${x.missing.map(esc).join(", ")}</span>` : '<br><span class="best">всё есть</span>')).join("") + "</div>"
-    : '<div class="empty">Пока не из чего — дома мало продуктов.</div>';
+  const r = await api("api/cook?have=__pantry__&limit=200");
+  window.PSUG = r.recipes; window.PPAGE = 0;
+  renderPSug();
 };
+const PSIZE = 10;
+function renderPSug() {
+  const list = window.PSUG || [];
+  if (!list.length) { $("psuggest").innerHTML = '<div class="empty">Пока не из чего — на складе мало продуктов.</div>'; return; }
+  const pages = Math.ceil(list.length / PSIZE), pg = Math.min(window.PPAGE, pages - 1);
+  const part = list.slice(pg * PSIZE, pg * PSIZE + PSIZE);
+  const pager = pages > 1 ? `<div class="chips" style="justify-content:center;margin:4px 0 12px">
+      <button ${pg === 0 ? "disabled" : ""} onclick="PPAGE=${pg - 1};renderPSug()">‹</button>
+      ${Array.from({length: pages}, (_, i) => `<button class="${i === pg ? "on" : ""}" onclick="PPAGE=${i};renderPSug()">${i + 1}</button>`).join("")}
+      <button ${pg === pages - 1 ? "disabled" : ""} onclick="PPAGE=${pg + 1};renderPSug()">›</button></div>` : "";
+  $("psuggest").innerHTML = `<div class="muted" style="margin-bottom:6px">Нашлось ${list.length} блюд · страница ${pg + 1} из ${pages}. Сначала те, где докупать нечего.</div>` +
+    '<div class="grid" style="margin-bottom:10px">' + part.map((x) => rcard(x,
+      x.missing.length ? `<br><span style="color:var(--warn)">докупить: ${x.missing.map(esc).join(", ")}</span>` : '<br><span class="best">всё есть</span>')).join("") + "</div>" + pager;
+}
 const _openRecipe = window.openRecipe;
 window.openRecipe = (id) => { if (!$("recipes").classList.contains("on")) goTab("recipes"); return _openRecipe(id); };
 window.cooked = async (id) => {
