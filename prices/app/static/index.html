@@ -144,7 +144,11 @@
 <div id="planbar" class="planbar" style="display:none"></div>
 
 <section id="recipes" class="on">
-  <div id="rlist">
+  <div class="chips" id="rtabs" style="margin-bottom:12px">
+    <button data-r="menu" class="on">🗓 Из меню</button><button data-r="all">📖 Все рецепты</button>
+  </div>
+  <div id="rmenu"></div>
+  <div id="rlist" style="display:none">
     <div class="card">
       <div style="font-weight:600;margin-bottom:6px">У меня есть…</div>
       <form id="hform" class="row">
@@ -182,7 +186,8 @@
   </div>
   <div class="card" id="shlist"><div class="empty">Загружаю…</div></div>
   <div class="row">
-    <button class="btn" id="shclear">Убрать купленное сейчас</button>
+    <button class="btn" id="shclear">Убрать купленное</button>
+    <button class="btn" id="shall" style="flex:none;color:var(--danger)">Удалить все</button>
     <label class="btn primary" style="text-align:center;flex:none">📷 Чек<input type="file" accept="image/*" capture="environment" id="rcpt" style="display:none"></label>
   </div>
   <div id="rcptbox"></div>
@@ -332,7 +337,7 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   if (b.dataset.tab === "shopping") loadShopping();
   if (b.dataset.tab === "home") loadPantry();
   if (b.dataset.tab === "menu") loadMenu();
-  if (b.dataset.tab === "recipes") showList();
+  if (b.dataset.tab === "recipes" && $("rdetail").style.display === "none") setRTab(RTAB);
 });
 
 // ---------- prices ----------
@@ -643,7 +648,7 @@ $("hform").onsubmit = async (e) => {
 };
 function showList() { $("rdetail").style.display = "none"; $("rlist").style.display = ""; }
 window.openRecipe = async (id) => {
-  $("rlist").style.display = "none"; $("rdetail").style.display = "";
+  $("rlist").style.display = "none"; $("rmenu").style.display = "none"; $("rdetail").style.display = "";
   $("rdetail").innerHTML = '<div class="empty">Открываю…</div>';
   window.scrollTo(0, 0);
   const r = await api("api/recipe?id=" + encodeURIComponent(id));
@@ -1014,16 +1019,16 @@ async function loadMenu() {
   let html = `<div class="card"><div class="muted">Меню с ${esc(p.days[0].label)} по ${esc(p.days[p.days.length - 1].label)} · закупка ${new Date(p.shop_day + "T12:00").toLocaleDateString("ru-RU", {weekday: "short", day: "numeric", month: "short"})}</div>
     <div style="font-size:20px;font-weight:600">≈ ${money(p.total)} <span class="muted" style="font-size:14px;font-weight:400">из ${money(p.budget)}</span></div>
     <div class="bar"><div style="width:${p.budget ? Math.min(100, Math.round(p.total / p.budget * 100)) : 0}%;${over ? "background:var(--danger)" : ""}"></div></div>
-    <div class="muted" style="margin-top:6px">Оценка всего меню по ценам твоих магазинов (то, что уже есть дома, в список не попадёт). ↻ — заменить блюдо, нажми на блюдо — выбрать из списка.</div></div>`;
+    <div class="muted" style="margin-top:6px">Оценка всего меню по ценам твоих магазинов (то, что уже есть дома, в список не попадёт). Нажми на блюдо — рецепт; ↻ — заменить на другое; ☰ — выбрать из списка.</div></div>`;
   p.days.forEach((d, n) => {
     html += `<div class="card mday"><div class="dh">${esc(d.label)}</div>` +
       ["breakfast", "lunch", "dinner"].filter((m) => m in d.meals).map((m) => {
         const s = d.meals[m];
         if (!s) return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span><span class="mn muted">—</span></div>`;
         return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span>
-          <span class="mn" onclick="chooseDish(${n}, '${m}')">${esc(s.name)}${s.note ? ` <span class="muted">· ${esc(s.note)}</span>` : ""}${s.cook ? "" : ""}</span>
+          <span class="mn" onclick="openRecipe('${esc(s.id)}')">${esc(s.name)}${s.note ? ` <span class="muted">· ${esc(s.note)}</span>` : ""}${s.cook ? "" : ""}</span>
           <span class="mc">${s.cook ? (s.minutes ? s.minutes + " мин" : "") + (s.cost ? " · " + money(s.cost) : "") : "готово"}</span>
-          ${p.status !== "done" ? `<button class="xbtn" onclick="swapDish(${n}, '${m}')" aria-label="Заменить">↻</button>` : ""}</div>`;
+          ${p.status !== "done" ? `<button class="xbtn" onclick="chooseDish(${n}, '${m}')" aria-label="Выбрать из списка">☰</button><button class="xbtn" onclick="swapDish(${n}, '${m}')" aria-label="Заменить">↻</button>` : ""}</div>`;
       }).join("") + "</div>";
   });
   if (p.status === "menu" || p.status === "pantry") html += `<button class="btn primary approve" onclick="approveMenu(this)">✓ Утвердить меню → составить список покупок</button>`;
@@ -1069,7 +1074,69 @@ window.approveMenu = async (b) => { b.disabled = true; b.textContent = "Сост
   if (p && p.status === "pantry") goTab("home");
   else if (p && p.status === "menu") goTab("menu");
 })();
-loadRecipes();
+
+// ---------- recipes: from menu / all ----------
+let RTAB = "menu", PANTRY_FIT = {};
+$("rtabs").onclick = (e) => { const b = e.target.closest("button"); if (b) setRTab(b.dataset.r); };
+function setRTab(t) {
+  RTAB = t;
+  document.querySelectorAll("#rtabs button").forEach((b) => b.classList.toggle("on", b.dataset.r === t));
+  $("rmenu").style.display = t === "menu" ? "" : "none";
+  $("rlist").style.display = t === "all" ? "" : "none";
+  $("rdetail").style.display = "none";
+  if (t === "menu") renderMenuRecipes(); else { loadPantryFit(); }
+}
+async function renderMenuRecipes() {
+  await loadPlan();
+  if (!PLAN || !PLAN.days) {
+    $("rmenu").innerHTML = '<div class="card empty">Меню на неделю пока нет — составь его во вкладке «Меню».<br><br><button class="btn" onclick="setRTab(\'all\')">Все рецепты</button></div>';
+    return;
+  }
+  const seen = {}, order = [];
+  const todayIso = new Date().toISOString().slice(0, 10);
+  PLAN.days.forEach((d) => Object.entries(d.meals).forEach(([m, s]) => {
+    if (!s) return;
+    if (!seen[s.id]) { seen[s.id] = {id: s.id, name: s.name, minutes: s.minutes, when: [], today: false}; order.push(seen[s.id]); }
+    if (s.cook) seen[s.id].when.push(d.label + " " + MEALS_RU[m].toLowerCase());
+    if (d.date === todayIso) seen[s.id].today = true;
+  }));
+  const byId = Object.fromEntries(RECIPES.map((r) => [r.id, r]));
+  $("rmenu").innerHTML = '<div class="grid">' + order.map((x) => rcard({...(byId[x.id] || {}), ...x, days: (byId[x.id] || {}).days || 1},
+    `<br><span class="${x.today ? "best" : ""}">${x.today ? "сегодня · " : ""}${esc(x.when.join(", ") || "остатки")}</span>`)).join("") + "</div>";
+}
+async function loadPantryFit() {
+  try {
+    const r = await api("api/cook?have=__pantry__&limit=200");
+    PANTRY_FIT = Object.fromEntries(r.recipes.map((x) => [x.id, x]));
+  } catch (e) { PANTRY_FIT = {}; }
+  renderGrid();
+}
+const _renderGrid = renderGrid;
+renderGrid = function () {
+  // with no search and no filters, recipes you can cook from the pantry come first
+  if (Object.keys(PANTRY_FIT).length && !$("rsearch").value.trim() && !RSORT) {
+    RECIPES.sort((a, b) => ((PANTRY_FIT[a.id] ? PANTRY_FIT[a.id].missing.length : 99) - (PANTRY_FIT[b.id] ? PANTRY_FIT[b.id].missing.length : 99)));
+  }
+  _renderGrid();
+  if (Object.keys(PANTRY_FIT).length && !$("rsearch").value.trim()) {
+    document.querySelectorAll("#rgrid .rcard").forEach((card) => {
+      const id = (card.getAttribute("onclick") || "").match(/openRecipe\('([^']+)'/);
+      const fit = id && PANTRY_FIT[id[1]];
+      if (fit) card.querySelector(".m").insertAdjacentHTML("beforeend", fit.missing.length
+        ? `<br><span style="color:var(--warn)">дома есть ${fit.have.length}, докупить ${fit.missing.length}</span>` : '<br><span class="best">всё есть дома</span>');
+    });
+  }
+};
+$("rsearch").oninput = renderGrid;
+window.showList = () => { $("rdetail").style.display = "none"; setRTab(RTAB); };
+$("shall").onclick = () => {
+  $("sheettext").textContent = "Удалить весь список покупок? Это нельзя отменить, в историю ничего не попадёт.";
+  $("sheet").style.display = "flex";
+  $("sheetok").textContent = "Удалить все";
+  $("sheetok").onclick = async () => { closeSheet(); $("sheetok").textContent = "Удалить";
+    loadShopping(await api("api/shopping", {method: "POST", body: JSON.stringify({remove_all: true})})); toast("Список очищен"); };
+};
+loadRecipes().then(async () => { await loadPlan(); setRTab(PLAN && PLAN.days ? "menu" : "all"); });
 loadStatus();
 </script>
 </body>

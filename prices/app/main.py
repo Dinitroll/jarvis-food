@@ -1564,7 +1564,7 @@ class Handler(BaseHTTPRequestHandler):
                 have = qs.get("have", "")
                 if have == "__pantry__":
                     have = PANTRY.text()
-                return self._send(200, BOOK.suggest(have, get_settings().get("dislikes", []), 8))
+                return self._send(200, BOOK.suggest(have, get_settings().get("dislikes", []), int(qs.get("limit", 8))))
             if url.path == "/api/photo":
                 path = BOOK.ensure_photo(qs.get("id", ""))
                 if not path:
@@ -1768,6 +1768,10 @@ class Handler(BaseHTTPRequestHandler):
                                     {"entity_id": SHOP_ENTITY})
                 if data.get("remove"):
                     HA.call_service("todo", "remove_item", {"item": data["remove"]}, {"entity_id": SHOP_ENTITY})
+                if data.get("remove_all"):
+                    uids = [i["uid"] for i in shopping_items()]
+                    if uids:
+                        HA.call_service("todo", "remove_item", {"item": uids}, {"entity_id": SHOP_ENTITY})
                 if data.get("uid") and data.get("status") == "completed":
                     seen = meta_get("done_seen", {}) or {}
                     seen[data["uid"]] = now_iso()
