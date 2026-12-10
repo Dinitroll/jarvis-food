@@ -1,0 +1,369 @@
+# Скрипты Джарвиса для приложения «Еда».
+# Вставь в scripts.yaml (или создай каждый в Настройки → Автоматизации и сцены → Скрипты → ⋮ → Редактировать в YAML),
+# затем открой каждый скрипт → ⋮ → Настройки → Голосовые помощники → «Предоставить доступ» (expose).
+
+eda_tseny:
+  alias: "Еда: цены в магазинах"
+  icon: "mdi:tag-search"
+  mode: parallel
+  description: "Узнать цену продукта в магазинах, включённых в приложении «Еда», и в своих магазинах с ручными ценами. Вызывай, когда спрашивают «сколько стоит…», «где дешевле…», «почём курица». Запрос\
+    \ можно дать по-русски или на иврите. Отвечай коротко: 2–3 самых дешёвых варианта с магазином и ценой; названия на иврите переводи на русский."
+  fields:
+    query:
+      name: Что ищем
+      description: Название продукта, например «куриное филе» или «גבינה לבנה»
+      required: true
+      selector:
+        text: {}
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+  - event: jarvis_food_request
+    event_data:
+      action: price
+      query: "{{ query }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 25
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_mania_tsena:
+  alias: "Еда: записать цену (свой магазин)"
+  icon: "mdi:cash-edit"
+  mode: parallel
+  description: Записать цену товара, которую пользователь назвал сам — для магазина, который не публикует цены (мясная лавка, шук). Вызывай на «курица в мясной 29 за кило». Подтверди одной фразой.
+  fields:
+    name:
+      name: Товар
+      required: true
+      selector:
+        text: {}
+    price:
+      name: Цена, ₪
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 1000
+          step: 0.1
+          mode: box
+    store:
+      name: Магазин
+      description: Название своего магазина, как в настройках приложения
+      selector:
+        text: {}
+    unit:
+      name: Единица
+      description: кг, шт или упак; по умолчанию кг
+      selector:
+        text: {}
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+  - event: jarvis_food_request
+    event_data:
+      action: mania_price
+      name: "{{ name }}"
+      price: "{{ price }}"
+      store: "{{ store | default('') }}"
+      unit: "{{ unit | default('кг') }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 25
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_chto_prigotovit:
+  alias: "Еда: что приготовить из того, что есть"
+  icon: "mdi:chef-hat"
+  mode: parallel
+  description: "Подобрать блюда из продуктов, которые есть дома. Вызывай на «у меня есть курица, рис и морковь — что приготовить?». Предложи 2–3 варианта, начиная с тех, где докупать ничего не надо. Если\
+    \ продукты не перечислены («что приготовить из того, что есть дома?») — вызывай без have: возьмёт со склада."
+  fields:
+    have:
+      name: Что есть
+      description: Продукты через запятую. Пусто — со склада
+      selector:
+        text: {}
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+  - event: jarvis_food_request
+    event_data:
+      action: "{{ 'cook' if have | default('') | length > 0 else 'cook_from_pantry' }}"
+      have: "{{ have | default('') }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 25
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_retsept:
+  alias: "Еда: рецепт"
+  icon: "mdi:book-open-variant"
+  mode: parallel
+  description: Рецепт блюда из базы, или его продукты в список покупок. «Как готовить борщ», «читай рецепт плова», «добавь продукты для котлет в список» (to_list=true). На кухне читай сначала ингредиенты,
+    потом по одному шагу и жди «дальше»; если в шаге есть таймер — предложи поставить. recipes_list=true — список всех блюд с метками (быстрые, лёгкие, мясные, с курицей, рыба, вегетарианские, бюджетные,
+    в духовке, аэрогриль…) — по ним подбирай «что-нибудь быстрое». Если блюда нет — предложи создать; при согласии вызови с create=true (20–40 секунд), потом прочитай рецепт.
+  fields:
+    name:
+      name: Блюдо
+      selector:
+        text: {}
+    to_list:
+      name: В список покупок
+      selector:
+        boolean: {}
+    recipes_list:
+      name: Список блюд
+      selector:
+        boolean: {}
+    create:
+      name: Создать с ИИ
+      selector:
+        boolean: {}
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+      act: "{{ 'recipes_list' if recipes_list | default(false) else ('generate_recipe' if create | default(false) else ('recipe_to_list' if to_list | default(false) else 'recipe')) }}"
+  - event: jarvis_food_request
+    event_data:
+      action: "{{ act }}"
+      name: "{{ name | default('') }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 120
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_nastroiki:
+  alias: "Еда: настройки меню"
+  icon: "mdi:cog"
+  mode: parallel
+  description: "Прочитать или изменить настройки меню. Без changes — вернёт текущие. Ключи: budget (₪ в неделю), shopping_day (0=вс … 6=сб), shopping_time (утро/день/вечер), adults, kids, meals (день '0'…'6'\
+    \ → список breakfast/lunch/dinner), cook_for_two_days, lunch_from_leftovers, max_cook_minutes, dislikes (список), equipment (список). Для списков сначала прочитай текущие и передай полный новый. «Бюджет\
+    \ 900», «закупаемся в четверг», «не едим печень», «у нас есть аэрогриль»."
+  fields:
+    changes:
+      name: Изменения
+      description: "JSON, например {\"budget\": 900}"
+      selector:
+        object: {}
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+      has_changes: "{{ changes is defined and changes not in [none, '', {}] }}"
+  - event: jarvis_food_request
+    event_data:
+      action: "{{ 'settings_set' if has_changes else 'settings_get' }}"
+      changes: "{{ changes | default({}) }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 25
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_novyi_retsept:
+  alias: "Еда: добавить блюдо в базу"
+  icon: "mdi:book-plus"
+  mode: parallel
+  description: "Сохранить новое блюдо в базу («запомни рецепт драников»). Сначала составь рецепт и перескажи для подтверждения. recipe: name, photo_q (название по-английски для фото), tags, meals, minutes,\
+    \ servings, days, equipment, ingredients — список {name, qty, unit, he (слово на иврите для поиска цены), main (false для соли/масла/специй)}, steps — список {text, timer (минуты или 0)}."
+  fields:
+    recipe:
+      name: Рецепт
+      required: true
+      selector:
+        object: {}
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+  - event: jarvis_food_request
+    event_data:
+      action: add_recipe
+      recipe: "{{ recipe }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 25
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_istoriya_pokupok:
+  alias: "Еда: история покупок"
+  icon: "mdi:history"
+  mode: parallel
+  description: Что покупали за последние дни (до 30). «Что мы покупали на этой неделе», «когда покупали курицу», «повтори прошлую закупку».
+  fields:
+    days:
+      name: За сколько дней
+      selector:
+        number:
+          min: 1
+          max: 30
+          mode: box
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+  - event: jarvis_food_request
+    event_data:
+      action: history
+      days: "{{ days | default(7) }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 25
+    continue_on_timeout: true
+  - variables:
+      result: "{{ {'items': wait.trigger.event.data.result} if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_doma:
+  alias: "Еда: склад"
+  icon: "mdi:fridge"
+  mode: parallel
+  description: Склад — продукты дома (попадают сами из купленного и из чеков) и траты недели против бюджета. Без полей — список и траты («что у нас есть?», «что скоро испортится?», «сколько потратили?»).
+    add — добавить или обновить количество («картошка 2 кг, молоко 1 л»; «осталось пол литра молока» → «молоко 0.5 л»), remove — закончилось. Называй количество, когда отвечаешь.
+  fields:
+    add:
+      name: Добавить
+      selector:
+        text: {}
+    remove:
+      name: Убрать
+      selector:
+        text: {}
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+      act: "{{ 'pantry_add' if add | default('') | length > 0 else ('pantry_remove' if remove | default('') | length > 0 else 'pantry') }}"
+  - event: jarvis_food_request
+    event_data:
+      action: "{{ act }}"
+      names: "{{ add | default('') if act == 'pantry_add' else remove | default('') }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 25
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_prigotovili:
+  alias: "Еда: приготовили блюдо"
+  icon: "mdi:pot-steam"
+  mode: parallel
+  description: "Отметить, что блюдо приготовлено: продукты по рецепту списываются со склада. «Приготовили борщ», «сделала плов». Назови списанное и что нужно проверить."
+  fields:
+    name:
+      name: Блюдо
+      required: true
+      selector:
+        text: {}
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+  - event: jarvis_food_request
+    event_data:
+      action: cooked
+      name: "{{ name }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 25
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result
+eda_menu:
+  alias: "Еда: меню на неделю"
+  icon: "mdi:calendar-week"
+  mode: parallel
+  description: "Меню на неделю и закупка. Накануне дня закупки меню составляется само и приходит уведомление; пользователь проверяет склад, потом меню, после утверждения составляется список покупок. action:\
+    \ status — что в меню и что сегодня; start — составить заново; approve — утвердить и собрать список (только когда явно сказали «утверждаю»)."
+  fields:
+    action:
+      name: Действие
+      required: true
+      selector:
+        select:
+          options:
+          - status
+          - start
+          - approve
+  sequence:
+  - variables:
+      rid: "{{ context.id }}"
+      act: "{{ {'status': 'plan_status', 'start': 'plan_start', 'approve': 'plan_approve'}.get(action, 'plan_status') }}"
+  - event: jarvis_food_request
+    event_data:
+      action: "{{ act }}"
+      request_id: "{{ rid }}"
+  - wait_for_trigger:
+    - trigger: event
+      event_type: jarvis_food_response
+      event_data:
+        request_id: "{{ rid }}"
+    timeout:
+      seconds: 90
+    continue_on_timeout: true
+  - variables:
+      result: "{{ wait.trigger.event.data.result if wait.trigger else {'error': 'приложение Еда не ответило'} }}"
+  - stop: ok
+    response_variable: result

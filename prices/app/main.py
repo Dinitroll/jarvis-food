@@ -1823,7 +1823,8 @@ def jarvis_action(action, data):
             out["similar"] = pack(res["related"][:5])
         return out
     if action == "mania_price":
-        return manual_set(data.get("name", ""), data.get("price"), data.get("unit") or "кг", data.get("store") or "Мания")
+        default_store = (meta_get("own_stores", ["Мания"]) or ["Мания"])[0]
+        return manual_set(data.get("name", ""), data.get("price"), data.get("unit") or "кг", data.get("store") or default_store)
     if action == "cook":
         res = BOOK.suggest(data.get("have", ""), settings.get("dislikes", []), 5)
         return res
