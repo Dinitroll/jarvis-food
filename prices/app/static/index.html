@@ -1092,17 +1092,21 @@ async function renderMenuRecipes() {
     $("rmenu").innerHTML = '<div class="card empty">Меню на неделю пока нет — составь его во вкладке «Меню».<br><br><button class="btn" onclick="setRTab(\'all\')">Все рецепты</button></div>';
     return;
   }
-  const seen = {}, order = [];
   const todayIso = new Date().toISOString().slice(0, 10);
-  PLAN.days.forEach((d) => Object.entries(d.meals).forEach(([m, s]) => {
-    if (!s) return;
-    if (!seen[s.id]) { seen[s.id] = {id: s.id, name: s.name, minutes: s.minutes, when: [], today: false}; order.push(seen[s.id]); }
-    if (s.cook) seen[s.id].when.push(d.label + " " + MEALS_RU[m].toLowerCase());
-    if (d.date === todayIso) seen[s.id].today = true;
-  }));
   const byId = Object.fromEntries(RECIPES.map((r) => [r.id, r]));
-  $("rmenu").innerHTML = '<div class="grid">' + order.map((x) => rcard({...(byId[x.id] || {}), ...x, days: (byId[x.id] || {}).days || 1},
-    `<br><span class="${x.today ? "best" : ""}">${x.today ? "сегодня · " : ""}${esc(x.when.join(", ") || "остатки")}</span>`)).join("") + "</div>";
+  let html = "";
+  PLAN.days.forEach((d) => {
+    const meals = ["breakfast", "lunch", "dinner"].filter((m) => d.meals[m]);
+    if (!meals.length) return;
+    const today = d.date === todayIso;
+    html += `<div class="cathead" style="font-size:15px;margin:14px 0 6px;color:${today ? "var(--accent)" : "var(--text)"}">${esc(d.label)}${today ? " · сегодня" : ""}</div><div class="grid">` +
+      meals.map((m) => {
+        const sl = d.meals[m];
+        return rcard({...(byId[sl.id] || {}), id: sl.id, name: sl.name, minutes: sl.minutes, days: (byId[sl.id] || {}).days || 1},
+          `<br><span>${MEALS_RU[m]}${sl.cook ? "" : " · " + esc(sl.note || "готово")}</span>`);
+      }).join("") + "</div>";
+  });
+  $("rmenu").innerHTML = html;
 }
 async function loadPantryFit() {
   try {
