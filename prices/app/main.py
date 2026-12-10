@@ -171,7 +171,7 @@ def to_float(value):
         return None
 
 
-FILE_RE = re.compile(r"(?i)^(pricefull|price|promofull|promo|stores?)(\d{13})(.*)$")
+FILE_RE = re.compile(r"(?i)^(pricefull|price|promofull|promo|storesfull|stores?)(\d{13})(.*)$")
 
 
 def file_info(name):
@@ -183,11 +183,12 @@ def file_info(name):
     kind = match.group(1).lower()
     if kind.startswith("store"):
         kind = "stores"
-    groups = [g for g in re.split(r"[-_]", match.group(3)) if g]
-    store = None
-    if groups and len(groups[0]) <= 4 and groups[0].isdigit():
-        store = norm_id(groups.pop(0))
-    stamp = "".join(g for g in groups if g.isdigit())
+    groups = [g for g in re.split(r"[-_]", match.group(3)) if g.isdigit()]
+    # Chain-[SubChain]-Store-YYYYMMDD-HHMMSS (or a single 12/14-digit stamp):
+    # short groups are subchain/store ids (store is the last), long ones the time.
+    short = [g for g in groups if len(g) <= 4]
+    store = norm_id(short[-1]) if short else None
+    stamp = "".join(g for g in groups if len(g) > 4)
     return kind, store, stamp
 
 
