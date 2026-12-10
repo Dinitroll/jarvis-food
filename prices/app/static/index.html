@@ -215,7 +215,9 @@
   </div>
   <div class="card">
     <div style="font-weight:600;margin-bottom:4px">Магазины</div>
-    <div id="stores" class="muted"></div>
+    <div class="muted" style="margin-bottom:6px">Включи сеть — приложение найдёт её филиалы в твоих городах и загрузит цены (несколько минут). Цены обновляются каждую ночь.</div>
+    <div id="chains"></div>
+    <div id="stores" class="muted" style="margin-top:8px"></div>
   </div>
   <div class="muted" style="text-align:center">Изменения сохраняются сами — после каждого изменения внизу мелькнёт «Сохранено».</div>
 </section>
@@ -290,9 +292,14 @@ $("sform").onsubmit = async (e) => {
   }
 };
 
-const CHAIN_STYLE = {"Ошер Ад": ["ОА", "#e8590c"], "Хаци Хинам": ["ХХ", "#c92a2a"], "Мания": ["М", "#7a1f2b"]};
+const CHAIN_STYLE = {"Ошер Ад": ["ОА", "#e8590c"], "Хаци Хинам": ["ХХ", "#c92a2a"], "Мания": ["М", "#7a1f2b"],
+  "Рами Леви": ["РЛ", "#1c7ed6"], "Шуферсаль": ["Ш", "#d6336c"], "Тив Таам": ["ТТ", "#2f9e44"], "Йохананоф": ["Й", "#f08c00"],
+  "Виктори": ["В", "#5f3dc4"], "Карфур": ["К", "#1864ab"]};
+const PALETTE = ["#1c7ed6", "#2f9e44", "#e8590c", "#5f3dc4", "#c2255c", "#0b7285", "#e67700", "#495057"];
+function initials(name) { return String(name || "?").replace(/[().]/g, "").split(/[\s-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join(""); }
 function logo(chain) {
-  const [txt, color] = CHAIN_STYLE[chain] || [String(chain || "?").slice(0, 1).toUpperCase(), "#868e96"];
+  const h = [...String(chain || "")].reduce((a, c) => a + c.charCodeAt(0), 0);
+  const [txt, color] = CHAIN_STYLE[chain] || [initials(chain), PALETTE[h % PALETTE.length]];
   return `<span class="lg" style="background:${color}" title="${esc(chain)}">${esc(txt)}<img src="api/logo?chain=${encodeURIComponent(chain)}" alt="" onerror="this.remove()"></span>`;
 }
 function renderProduct(p) {
@@ -314,12 +321,32 @@ async function loadStatus() {
     const s = await api("api/status");
     const when = s.last_ok ? new Date(s.last_ok).toLocaleString("ru-RU", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "ещё не было";
     $("pstatus").textContent = `Цены обновлены: ${when} · ${s.selected_stores.length} магазинов`;
-    $("stores").innerHTML = s.selected_stores.map((st) =>
-      `<div>${logo(st.chain === "osherad" ? "Ошер Ад" : "Хаци Хинам")}${esc(st.chain === "osherad" ? "Ошер Ад" : "Хаци Хинам")} — <span dir="rtl">${esc(st.name)}</span>, ${esc(st.address || "")} <span class="muted">(${st.items} товаров)</span></div>`
-    ).join("") + '<div style="margin-top:6px">' + logo("Мания") + 'Мания — цены вручную</div>' +
+    $("stores").innerHTML = logo("Мания") + 'Мания — цены вручную, во вкладке «Мания»' +
       '<div class="note">Города и номера магазинов меняются в настройках приложения «Еда» в HA.</div>';
+    loadChains();
   } catch (e) { $("pstatus").textContent = ""; }
 }
+
+// ---------- chains ----------
+let chainTimer = null;
+async function loadChains() {
+  const list = await api("api/chains");
+  window.CHAINS = list;
+  $("chains").innerHTML = list.map((c) => `<div class="set" style="align-items:flex-start">
+      <label for="ch_${c.id}">${logo(c.name)}${esc(c.name)}
+        ${c.enabled ? `<div class="muted" style="margin-left:23px">${c.loading ? "загружаю цены…" :
+          c.error ? `<span style="color:var(--danger)">не загрузилось: ${esc(c.error.slice(0, 80))}</span>` :
+          c.stores.length ? c.stores.map((st) => `<span dir="rtl">${esc(st.name)}</span>${st.address ? ", " + esc(st.address) : ""} · ${st.items} товаров`).join("<br>") :
+          (c.warning ? "в твоих городах филиалов нет" : "ждёт загрузки")}</div>` : ""}</label>
+      <input type="checkbox" class="switch" id="ch_${c.id}" ${c.enabled ? "checked" : ""} onchange="toggleChain('${c.id}', this.checked)"></div>`).join("");
+  clearTimeout(chainTimer);
+  if (list.some((c) => c.loading) && $("settings").classList.contains("on")) chainTimer = setTimeout(loadChains, 5000);
+}
+window.toggleChain = async (id, on) => {
+  await api("api/chains", {method: "POST", body: JSON.stringify({id, enabled: on})});
+  toast(on ? "Сеть включена, загружаю цены…" : "Сеть выключена");
+  setTimeout(loadChains, 1500);
+};
 
 // ---------- mania ----------
 async function loadMania() {
@@ -509,7 +536,7 @@ function shopRow(i) {
   const src = i.source === "recipe" ? `<span class="src" title="Из рецепта: ${esc(i.source_name)}">📖 ${esc(i.source_name)}</span>`
     : i.source === "menu" ? `<span class="src" title="Из меню">🗓 меню</span>` : "";
   let desc = esc((i.description || "").replace(/\s*·?\s*(для|меню):.*$/, "").trim());
-  const ch = Object.keys(CHAIN_STYLE).find((c) => desc.startsWith(esc(c)));
+  const ch = (window.CHAINS || []).map((c) => c.name).concat(["Мания"]).find((c) => desc.startsWith(esc(c)));
   if (ch) desc = logo(ch) + desc;
   return `<div class="sitem ${i.status === "completed" ? "done" : ""}" data-uid="${esc(i.uid)}" data-name="${esc(i.summary)}">
     <input type="checkbox" ${i.status === "completed" ? "checked" : ""} onchange="toggleItem('${esc(i.uid)}', this.checked)">

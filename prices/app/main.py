@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ha import HAClient
 from recipes import RecipeBook
 import vocab
+import sources
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "prices.db")
@@ -41,11 +42,19 @@ if hasattr(time, "tzset"):
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("prices")
 
-CHAIN_NAMES = {"osherad": "Ошер Ад", "hazihinam": "Хаци Хинам"}
+CHAIN_NAMES = {cid: info[0] for cid, info in sources.CHAINS.items()}
 # Store icons: the chains' own site icons, fetched at run time for display only.
-CHAIN_SITES = {"osherad": "osherad.co.il", "hazihinam": "hazi-hinam.co.il",
-               "mania": os.environ.get("MANIA_SITE", "")}
-CHAIN_BY_NAME = {"Ошер Ад": "osherad", "Хаци Хинам": "hazihinam", "Мания": "mania"}
+CHAIN_SITES = {cid: info[1] for cid, info in sources.CHAINS.items()}
+CHAIN_SITES["mania"] = os.environ.get("MANIA_SITE", "")
+CHAIN_BY_NAME = {name: cid for cid, name in CHAIN_NAMES.items()}
+CHAIN_BY_NAME["Мания"] = "mania"
+
+
+def enabled_chains():
+    chains = meta_get("chains_enabled", None)
+    if chains is None:
+        chains = list(sources.DEFAULT_ENABLED)
+    return [c for c in chains if c in sources.CHAINS]
 
 
 def chain_logo(chain):
@@ -238,46 +247,6 @@ CITY_CODES = {
 # --------------------------------------------------------------------------
 
 
-class CerberusSource:
-    """publishedprices.co.il FTP (Osher Ad, Rami Levy, Yohananof, ...)."""
-
-    host = "url.retail.publishedprices.co.il"
-
-    def __init__(self, chain, username, password=""):
-        self.chain = chain
-        self.username = username
-        self.password = password
-
-    def _connect(self):
-        ftp = ftplib.FTP_TLS(self.host, timeout=180)
-        ftp.trust_server_pasv_ipv4_address = True
-        ftp.login(self.username, self.password)
-        return ftp
-
-    def list_files(self):
-        ftp = self._connect()
-        try:
-            names = ftp.nlst()
-        finally:
-            try:
-                ftp.quit()
-            except Exception:  # pylint: disable=broad-except
-                ftp.close()
-        return [{"name": n, "url": None} for n in names]
-
-    def fetch(self, entry):
-        ftp = self._connect()
-        buf = io.BytesIO()
-        try:
-            ftp.retrbinary("RETR " + entry["name"], buf.write)
-        finally:
-            try:
-                ftp.quit()
-            except Exception:  # pylint: disable=broad-except
-                ftp.close()
-        return buf.getvalue()
-
-
 def http_get(url, timeout=120):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -286,56 +255,6 @@ def http_get(url, timeout=120):
 
 def _strip_tags(text):
     return html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
-
-
-class HaziHinamSource:
-    """shop.hazi-hinam.co.il/Prices — paged HTML table of files."""
-
-    chain = "hazihinam"
-    base = "https://shop.hazi-hinam.co.il/Prices"
-
-    def _list_type(self, ftype):
-        out = []
-        today = datetime.date.today()
-        for day in (today, today - datetime.timedelta(days=1)):
-            query = urllib.parse.urlencode({"d": day.isoformat(), "t": ftype, "f": "null"})
-            first_url = f"{self.base}?{query}"
-            page = http_get(first_url).decode("utf-8", errors="replace")
-            pages = [int(p) for p in re.findall(r"[?&]p=(\d+)", page)] or [1]
-            total = max(pages)
-            for number in range(1, total + 1):
-                if number > 1:
-                    page = http_get(f"{first_url}&p={number}").decode("utf-8", errors="replace")
-                out.extend(self._parse_rows(page, first_url))
-            if out:
-                break
-        return out
-
-    @staticmethod
-    def _parse_rows(page, page_url):
-        rows = []
-        for row in re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", page):
-            cells = re.findall(r"(?is)<td[^>]*>(.*?)</td>", row)
-            if len(cells) < 6:
-                continue
-            name = _strip_tags(cells[2])
-            href = re.search(r'(?i)href="([^"]+)"', cells[5])
-            if not name or not href:
-                continue
-            rows.append({"name": name, "url": urllib.parse.urljoin(page_url, html.unescape(href.group(1)))})
-        return rows
-
-    def list_files(self):
-        return self._list_type("3") + self._list_type("1")
-
-    def fetch(self, entry):
-        return http_get(entry["url"], timeout=300)
-
-
-SOURCES = {
-    "osherad": lambda: CerberusSource("osherad", "osherad"),
-    "hazihinam": HaziHinamSource,
-}
 
 
 # --------------------------------------------------------------------------
@@ -440,7 +359,7 @@ def load_prices(chain, store_id, entry, raw):
 
 def refresh_chain(chain, opts, report):
     _state["step"] = f"{chain}: список файлов"
-    source = SOURCES[chain]()
+    source = sources.CHAINS[chain][2]()
     entries = source.list_files()
     report["files_listed"] = len(entries)
     meta_set(f"files_{chain}", [e["name"] for e in entries])
@@ -461,7 +380,11 @@ def refresh_chain(chain, opts, report):
             "и укажи номера магазинов в настройках приложения"
         )
     for store_id in chosen:
-        entry = newest(entries, "pricefull", store_id)
+        store_entries = entries
+        if hasattr(source, "files_for_store"):
+            _state["step"] = f"{chain}: файлы магазина {store_id}"
+            store_entries = source.files_for_store(store_id)
+        entry = newest(store_entries, "pricefull", store_id)
         if not entry:
             report.setdefault("missing_price_files", []).append(store_id)
             continue
@@ -471,14 +394,15 @@ def refresh_chain(chain, opts, report):
         log.info("%s store %s: %d items from %s", chain, store_id, count, entry["name"])
 
 
-def refresh():
+def refresh(only=None):
     if not _refresh_lock.acquire(blocking=False):
         return False
     _state.update(running=True, started=now_iso(), step="")
     try:
         opts = load_options()
-        result = {}
-        for chain in SOURCES:
+        previous = (meta_get("last_refresh", {}) or {}).get("chains", {}) if only else {}
+        result = {c: r for c, r in previous.items() if c in enabled_chains()}
+        for chain in (only or enabled_chains()):
             report = {}
             try:
                 refresh_chain(chain, opts, report)
@@ -488,7 +412,7 @@ def refresh():
                 report["trace"] = traceback.format_exc()[-1500:]
             result[chain] = report
         meta_set("last_refresh", {"finished": now_iso(), "chains": result})
-        if all("error" not in r for r in result.values()):
+        if not only and all("error" not in r for r in result.values()):
             meta_set("last_ok", now_iso())
     finally:
         _state.update(running=False, step="")
@@ -756,6 +680,43 @@ def find(query, limit=20):
     main_word = next((w for w in query.split() if _CYR.search(w)), None) or (he.split()[0] if he else query)
     return {"query": query, "hebrew": he, "unknown": unknown, "results": exact[:limit],
             "related": related[:40], "related_total": len(related), "main_word": main_word}
+
+
+def chains_info():
+    enabled = enabled_chains()
+    report = (meta_get("last_refresh", {}) or {}).get("chains", {})
+    with db() as conn:
+        rows = conn.execute("SELECT chain, name, address, city, items FROM stores WHERE selected=1").fetchall()
+    stores = {}
+    for r in rows:
+        stores.setdefault(r["chain"], []).append({"name": r["name"], "address": r["address"], "items": r["items"]})
+    out = []
+    for cid, (name, _site, _f) in sources.CHAINS.items():
+        rep = report.get(cid, {})
+        out.append({"id": cid, "name": name, "enabled": cid in enabled, "stores": stores.get(cid, []),
+                    "error": rep.get("error"), "warning": rep.get("warning"),
+                    "loading": _state["running"] and _state["step"].startswith(cid)})
+    return out
+
+
+def set_chain(chain, enabled):
+    chains = enabled_chains()
+    if enabled and chain not in chains:
+        chains.append(chain)
+    if not enabled:
+        chains = [c for c in chains if c != chain]
+        with _db_lock, db() as conn:
+            conn.execute("UPDATE stores SET selected=0 WHERE chain=?", (chain,))
+    meta_set("chains_enabled", chains)
+    if enabled:
+        threading.Thread(target=_refresh_when_free, args=([chain],), daemon=True).start()
+
+
+def _refresh_when_free(only):
+    for _ in range(120):
+        if refresh(only):
+            return
+        time.sleep(15)
 
 
 def status():
@@ -1185,6 +1146,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_path(path, "image/jpeg")
             if url.path == "/api/shopping":
                 return self._send(200, enrich_items(shopping_items()))
+            if url.path == "/api/chains":
+                return self._send(200, chains_info())
+            if url.path == "/api/test_chain":
+                chain = qs.get("chain", "")
+                started = time.time()
+                try:
+                    src = sources.CHAINS[chain][2]()
+                    files = src.list_files()
+                    kinds = {}
+                    for f in files:
+                        info = file_info(f["name"])
+                        kinds[info[0] if info else "?"] = kinds.get(info[0] if info else "?", 0) + 1
+                    out = {"ok": True, "files": len(files), "kinds": kinds, "sample": [f["name"] for f in files[:5]]}
+                except Exception as exc:  # pylint: disable=broad-except
+                    out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                out["seconds"] = round(time.time() - started, 1)
+                return self._send(200, out)
             if url.path == "/api/logo":
                 chain = qs.get("chain", "")
                 chain = CHAIN_BY_NAME.get(chain, chain)
@@ -1265,6 +1243,12 @@ class Handler(BaseHTTPRequestHandler):
                                                       data.get("unit") or "кг", data.get("store") or "Мания"))
                 except ValueError as exc:
                     return self._send(400, {"error": str(exc)})
+            if url.path == "/api/chains":
+                chain = data.get("id")
+                if chain not in sources.CHAINS:
+                    return self._send(400, {"error": "нет такой сети"})
+                set_chain(chain, bool(data.get("enabled")))
+                return self._send(200, chains_info())
             if url.path == "/api/stt":
                 try:
                     return self._send(200, speech_to_text(self._raw(), qs.get("lang", "ru")))
