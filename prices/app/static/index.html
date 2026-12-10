@@ -134,9 +134,8 @@
     <button data-tab="menu">Меню</button>
     <button data-tab="recipes" class="on">Рецепты</button>
     <button data-tab="shopping">Покупки</button>
-    <button data-tab="home">Дома</button>
+    <button data-tab="home">Склад</button>
     <button data-tab="prices">Цены</button>
-    <button data-tab="mania">Мания</button>
     <button data-tab="settings">Настройки</button>
   </nav>
 </header>
@@ -202,13 +201,14 @@
   <div class="card" id="spend"></div>
   <div class="card">
     <form id="pform" class="row">
-      <input id="padd" placeholder="Есть дома: картошка 2 кг, молоко 1 л…" autocomplete="off">
+      <input id="padd" placeholder="Добавить на склад: баклажан 1…" autocomplete="off">
       <button type="button" class="mic" id="pmic" aria-label="Сказать голосом">🎤</button>
       <button class="btn primary" style="flex:none">+</button>
     </form>
+    <div class="chips" id="punits" style="display:none;margin-top:8px"></div>
     <div id="pinfo" class="muted" style="margin-top:6px">Сюда само попадает то, что отмечено купленным, и то, что распознано в чеке. Количество: «картошка 2 кг», «вода 6 бутылок», «яйца 10».</div>
   </div>
-  <button class="btn primary" style="width:100%;margin-bottom:12px" id="pcook">🍳 Что приготовить из того, что есть</button>
+  <button class="btn primary" style="width:100%;margin-bottom:12px" id="pcook">🍳 Что приготовить из того, что на складе</button>
   <div id="psuggest"></div>
   <div class="card" id="plist"><div class="empty">Загружаю…</div></div>
   <div id="pappr"></div>
@@ -248,22 +248,7 @@
   <div class="muted" id="pstatus" style="text-align:center"></div>
 </section>
 
-<section id="mania">
-  <div class="card">
-    <div class="muted" style="margin-bottom:8px">Мания не публикует цены, их вносим сами. Джарвису тоже можно сказать: «курица в Мании 29 за кило».</div>
-    <form id="mform">
-      <div class="row" style="margin-bottom:8px">
-        <input id="mname" placeholder="Говядина на борщ">
-      </div>
-      <div class="row">
-        <input id="mprice" type="number" step="0.01" min="0" placeholder="Цена ₪">
-        <select id="munit"><option>кг</option><option>шт</option><option>упак</option></select>
-        <button class="btn primary">Добавить</button>
-      </div>
-    </form>
-  </div>
-  <div class="card" id="mlist"></div>
-</section>
+
 
 <section id="settings">
   <div class="card">
@@ -277,7 +262,7 @@
     <div class="set"><label>Готовка не дольше, мин</label><input type="number" id="s_max_cook_minutes" min="10" step="5"></div>
     <div class="set"><label>Готовим сразу на 2 дня</label><input type="checkbox" class="switch" id="s_cook_for_two_days"></div>
     <div class="set"><label>Обед — остатки вчерашнего ужина</label><input type="checkbox" class="switch" id="s_lunch_from_leftovers"></div>
-    <div class="set"><label>Мясо брать в Мании, если дешевле</label><input type="checkbox" class="switch" id="s_use_mania_for_meat"></div>
+    <div class="set"><label>Мясо брать в своих магазинах (Мания и т.п.), если дешевле</label><input type="checkbox" class="switch" id="s_use_mania_for_meat"></div>
     <div class="set"><label>Составлять меню и список заранее</label><input type="checkbox" class="switch" id="s_plan_auto"></div>
     <div class="set"><label>За сколько дней до закупки</label><select id="s_plan_days_before"><option value="1">накануне</option><option value="2">за 2 дня</option><option value="0">в тот же день</option></select></div>
     <div class="set"><label>Во сколько напомнить</label><select id="s_plan_hour"></select></div>
@@ -301,6 +286,12 @@
     <div class="muted" style="margin-bottom:6px">Включи сеть — приложение найдёт её филиалы в твоих городах и загрузит цены (несколько минут). Цены обновляются каждую ночь.</div>
     <div id="chains"></div>
     <div id="stores" class="muted" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
+    <div style="font-weight:600;margin-bottom:4px">Свои магазины</div>
+    <div class="muted" style="margin-bottom:6px">Магазины, которые не публикуют цены (мясная лавка, шук…). Цены вписываешь сам или они обновляются из чеков этого магазина.</div>
+    <div id="ownstores"></div>
+    <form id="osform" class="row" style="margin-top:8px"><input id="osname" placeholder="Новый магазин: Мания, шук Кармель…"><button class="btn" style="flex:none">+ магазин</button></form>
   </div>
   <div class="muted" style="text-align:center">Изменения сохраняются сами — после каждого изменения внизу мелькнёт «Сохранено».</div>
 </section>
@@ -332,7 +323,6 @@ async function api(path, opts = {}) {
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("on", x === b));
   document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === b.dataset.tab));
-  if (b.dataset.tab === "mania") loadMania();
   if (b.dataset.tab === "settings") loadSettings();
   if (b.dataset.tab === "shopping") loadShopping();
   if (b.dataset.tab === "home") loadPantry();
@@ -364,7 +354,8 @@ $("f_all").onchange = () => { F.all = $("f_all").checked; saveF(); renderPrices(
 $("freset").onclick = () => { F = {...F_DEFAULT}; saveF(); $("f_sort").value = "rel"; $("f_max").value = ""; $("f_kind").value = ""; $("f_all").checked = false; renderChainChips(); renderPrices(); };
 async function renderChainChips() {
   if (!window.CHAINS) { try { window.CHAINS = await api("api/chains"); } catch (e) { window.CHAINS = []; } }
-  const names = window.CHAINS.filter((c) => c.enabled).map((c) => c.name).concat(["Мания"]);
+  if (!window.OWN) { try { window.OWN = (await api("api/manual")).stores; } catch (e) { window.OWN = []; } }
+  const names = window.CHAINS.filter((c) => c.enabled).map((c) => c.name).concat(window.OWN);
   $("f_chains").innerHTML = names.map((n) => `<button type="button" class="${F.chains.includes(n) ? "on" : ""}" data-c="${esc(n)}">${logo(n)}${esc(n)}</button>`).join("");
 }
 $("f_chains").onclick = (e) => {
@@ -480,8 +471,8 @@ async function loadStatus() {
     const s = await api("api/status");
     const when = s.last_ok ? new Date(s.last_ok).toLocaleString("ru-RU", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "ещё не было";
     $("pstatus").textContent = `Цены обновлены: ${when} · ${s.selected_stores.length} магазинов`;
-    $("stores").innerHTML = logo("Мания") + 'Мания — цены вручную, во вкладке «Мания»' +
-      '<div class="note">Города и номера магазинов меняются в настройках приложения «Еда» в HA.</div>';
+    $("stores").innerHTML = '<div class="note">Города и номера магазинов меняются в настройках приложения «Еда» в HA.</div>';
+    loadOwnStores();
     loadChains();
   } catch (e) { $("pstatus").textContent = ""; }
 }
@@ -508,22 +499,47 @@ window.toggleChain = async (id, on) => {
 };
 
 // ---------- mania ----------
-async function loadMania() {
-  const items = await api("api/manual");
-  $("mlist").innerHTML = items.length ? items.map((m) =>
-    `<div class="offer" style="padding:6px 0"><span>${logo(m.store)}${esc(m.name)}</span>` +
-    `<span><span class="price">${money(m.price)}</span><span class="muted">/${esc(m.unit)}</span> ` +
-    `<button class="btn" style="padding:2px 8px" onclick="delManual(${m.id})" aria-label="Удалить">×</button></span></div>`).join("")
-    : '<div class="empty">Пока пусто</div>';
+let OPEN_STORE = null;
+async function loadOwnStores() {
+  const d = await api("api/manual");
+  window.OWN = d.stores;
+  $("ownstores").innerHTML = d.stores.map((st) => {
+    const items = d.items.filter((i) => i.store === st);
+    const open = OPEN_STORE === st;
+    return `<div class="set" style="display:block">
+      <div style="display:flex;justify-content:space-between;align-items:center;cursor:pointer" onclick="toggleStore('${esc(st).replace(/'/g, "\\'")}')">
+        <span>${logo(st)}${esc(st)} <span class="muted">· ${items.length} товаров</span></span><span class="muted">${open ? "▲" : "▼"}</span></div>
+      ${open ? `<div style="margin-top:6px">${items.map((m) => `<div class="offer" style="padding:4px 0"><span>${esc(m.name)}</span>
+          <span><span class="price">${money(m.price)}</span><span class="muted">/${esc(m.unit)}</span>
+          <button class="xbtn" onclick="delManual(${m.id})" aria-label="Удалить">×</button></span></div>`).join("") || '<div class="muted">Пока пусто</div>'}
+        <form class="row" style="margin-top:6px" onsubmit="addManual(event, this)" data-store="${esc(st)}">
+          <input name="n" placeholder="Товар" style="flex:2"><input name="p" type="number" step="0.01" min="0" placeholder="₪">
+          <select name="u"><option>кг</option><option>шт</option><option>упак</option><option>л</option></select>
+          <button class="btn" style="flex:none">+</button></form>
+        <button class="btn" style="margin-top:6px;color:var(--danger)" onclick="removeStore('${esc(st).replace(/'/g, "\\'")}')">Удалить магазин</button></div>` : ""}
+    </div>`;
+  }).join("") || '<div class="muted">Своих магазинов пока нет</div>';
 }
-window.delManual = async (id) => { await api("api/manual?id=" + id, {method: "DELETE"}); loadMania(); };
-$("mform").onsubmit = async (e) => {
+window.toggleStore = (st) => { OPEN_STORE = OPEN_STORE === st ? null : st; loadOwnStores(); };
+window.addManual = async (e, f) => {
   e.preventDefault();
-  const name = $("mname").value.trim(), price = $("mprice").value;
-  if (!name || !price) return;
-  await api("api/manual", {method: "POST", body: JSON.stringify({store: "Мания", name, price: Number(price), unit: $("munit").value})});
-  $("mname").value = ""; $("mprice").value = "";
-  loadMania();
+  const name = f.n.value.trim(), price = f.p.value;
+  if (!name || !price) { toast("Нужны товар и цена"); return; }
+  await api("api/manual", {method: "POST", body: JSON.stringify({store: f.dataset.store, name, price: Number(price), unit: f.u.value})});
+  toast("Сохранено ✓"); loadOwnStores();
+};
+window.delManual = async (id) => { await api("api/manual?id=" + id, {method: "DELETE"}); loadOwnStores(); };
+window.removeStore = (st) => {
+  $("sheettext").textContent = `Удалить магазин «${st}» вместе с его ценами?`;
+  $("sheet").style.display = "flex";
+  $("sheetok").onclick = async () => { closeSheet(); await api("api/own_stores", {method: "POST", body: JSON.stringify({remove: st})}); OPEN_STORE = null; loadOwnStores(); };
+};
+$("osform").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("osname").value.trim(); if (!name) return;
+  $("osname").value = "";
+  await api("api/own_stores", {method: "POST", body: JSON.stringify({add: name})});
+  OPEN_STORE = name; loadOwnStores(); toast("Магазин добавлен");
 };
 
 // ---------- settings ----------
@@ -666,12 +682,14 @@ window.openRecipe = async (id) => {
         </div>
       </div></div>
     <div class="card"><div style="font-weight:600;margin-bottom:4px">Ингредиенты</div>
-      ${r.ingredients.map((i) => `<div class="ing"><span>${esc(i.name)}${i.main ? "" : ' <span class="muted">·</span>'}</span><span class="muted" style="text-align:right">${i.qty ? esc(i.qty + " " + i.unit) : esc(i.unit)}${i.offer ? `<br><span class="best">${logo(i.offer.chain)}${esc(i.offer.chain)} от ${money(i.offer.price)}</span>` : ""}</span></div>`).join("")}
+      ${(() => { const miss = r.ingredients.filter((i) => i.home === "missing" || i.home === "short").length;
+        return `<div class="muted" style="margin-bottom:6px">${miss ? `На складе не хватает: ${miss}` : '<span class="best">Всё есть на складе ✓</span>'}</div>`; })()}
+      ${r.ingredients.map((i) => `<div class="ing"><span>${i.home === "enough" ? '<span class="best">✓</span> ' : i.home === "short" ? '<span style="color:var(--warn)">◐</span> ' : i.home === "missing" ? '<span style="color:var(--warn)">○</span> ' : '<span class="muted">·</span> '}${esc(i.name)}${i.home_text ? ` <span class="${i.home === "enough" ? "best" : ""}" style="font-size:12px">(на складе ${esc(i.home_text)})</span>` : i.home === "missing" ? ' <span style="color:var(--warn);font-size:12px">докупить</span>' : ""}</span><span class="muted" style="text-align:right">${i.qty ? esc(i.qty + " " + i.unit) : esc(i.unit)}${i.offer ? `<br><span class="best">${logo(i.offer.chain)}${esc(i.offer.chain)} от ${money(i.offer.price)}</span>` : ""}</span></div>`).join("")}
       <div class="row" style="margin-top:10px">
         <button class="btn primary" onclick="toList('${esc(r.id)}')">В список покупок</button>
         <button class="btn" onclick="cooked('${esc(r.id)}')">✓ Приготовили</button>
       </div>
-      <div class="muted" style="margin-top:6px">Соль, масло и специи в список не попадают. Цены «от» — самый дешёвый похожий товар, ориентир.</div>
+      <div class="muted" style="margin-top:6px">✓ есть на складе · ◐ есть, но мало · ○ докупить. Соль, масло и специи в список не попадают. Цены «от» — самый дешёвый похожий товар, ориентир.</div>
     </div>
     <div class="card"><div style="font-weight:600;margin-bottom:4px">Как готовить</div>
       ${r.steps.map((st, n) => `<div class="step"><div class="n">${n + 1}</div><div>${esc(st.text)}${st.timer ? `<br><button class="timer" onclick="startTimer(this, ${st.timer})">⏱ ${st.timer} мин</button>` : ""}</div></div>`).join("")}
@@ -710,7 +728,7 @@ function shopRow(i) {
   const src = i.source === "recipe" ? `<span class="src" title="Из рецепта: ${esc(i.source_name)}">📖 ${esc(i.source_name)}</span>`
     : i.source === "menu" ? `<span class="src" title="Из меню">🗓 меню</span>` : "";
   let desc = esc((i.description || "").replace(/\s*·?\s*(для|меню):.*$/, "").trim());
-  const ch = (window.CHAINS || []).map((c) => c.name).concat(["Мания"]).find((c) => desc.startsWith(esc(c)));
+  const ch = (window.CHAINS || []).map((c) => c.name).concat(window.OWN || []).find((c) => desc.startsWith(esc(c)));
   if (ch) desc = logo(ch) + desc;
   return `<div class="sitem ${i.status === "completed" ? "done" : ""}" data-uid="${esc(i.uid)}" data-name="${esc(i.summary)}">
     <input type="checkbox" ${i.status === "completed" ? "checked" : ""} onchange="toggleItem('${esc(i.uid)}', this.checked)">
@@ -925,9 +943,22 @@ $("pform").onsubmit = async (e) => {
   $("padd").value = "";
   loadPantry(await api("api/pantry", {method: "POST", body: JSON.stringify({add: items})}));
 };
+$("padd").addEventListener("input", () => {
+  const v = $("padd").value, m = v.match(/(\d+(?:[.,]\d+)?)\s*$/);
+  $("punits").style.display = m ? "" : "none";
+  if (m) $("punits").innerHTML = ["кг", "г", "шт", "л", "мл", "бутылок", "упак"].map((u) => `<button type="button" data-u="${u}">${m[1]} ${u}</button>`).join("");
+});
+$("punits").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  $("padd").value = $("padd").value.replace(/\s*$/, " ") + b.dataset.u;
+  $("punits").style.display = "none";
+  $("pform").requestSubmit();
+};
 micFor("pmic", "pinfo", (t) => { $("padd").value = splitItems(t).join(", "); $("pform").requestSubmit(); });
 attachAc("padd", (inp, head, name) => { inp.value = head + cap(name) + ", "; inp.focus(); });
 $("pcook").onclick = async () => {
+  if ($("psuggest").innerHTML) { $("psuggest").innerHTML = ""; $("pcook").textContent = "🍳 Что приготовить из того, что на складе"; return; }
+  $("pcook").textContent = "✕ Скрыть подборку";
   const r = await api("api/cook?have=__pantry__");
   $("psuggest").innerHTML = r.recipes.length ? '<div class="grid" style="margin-bottom:14px">' + r.recipes.map((x) => rcard(x,
       x.missing.length ? `<br><span style="color:var(--warn)">докупить: ${x.missing.map(esc).join(", ")}</span>` : '<br><span class="best">всё есть</span>')).join("") + "</div>"
@@ -937,7 +968,7 @@ const _openRecipe = window.openRecipe;
 window.openRecipe = (id) => { if (!$("recipes").classList.contains("on")) goTab("recipes"); return _openRecipe(id); };
 window.cooked = async (id) => {
   const r = await api("api/cooked", {method: "POST", body: JSON.stringify({id})});
-  toast(r.written_off.length ? "Списано из «Дома»: " + r.written_off.join(", ") : "Приятного аппетита!");
+  toast(r.written_off.length ? "Списано со склада: " + r.written_off.join(", ") : "Приятного аппетита!");
 };
 
 // ---------- receipt ----------
@@ -972,17 +1003,17 @@ function renderReceipt() {
     <div class="row" style="margin-bottom:6px"><input id="rc_store" value="${esc(r.store)}" placeholder="Магазин"><input id="rc_date" type="date" value="${esc(r.date)}"></div>
     ${r.items.map((it, n) => `<div class="ritem"><input type="checkbox" ${it.keep === false ? "" : "checked"} onchange="RCPT.items[${n}].keep=this.checked">
       <div style="flex:1"><input type="text" value="${esc(it.ru && it.ru !== "?" ? it.ru : "")}" placeholder="${esc(it.he || "")}" onchange="RCPT.items[${n}].ru=this.value">
-      <div class="muted" style="font-size:12px" dir="rtl">${esc(it.he || "")}${it.food ? "" : " · не еда, в «Дома» не попадёт"}</div></div>
+      <div class="muted" style="font-size:12px" dir="rtl">${esc(it.he || "")}${it.food ? "" : " · не еда, на склад не попадёт"}</div></div>
       <span style="white-space:nowrap">${it.qty && it.qty != 1 ? esc(it.qty) + " " + esc(it.unit || "") + " · " : ""}${money(it.price)}</span></div>`).join("")}
     <div class="row" style="margin-top:8px"><span>Итого</span><input id="rc_total" type="number" step="0.01" value="${r.total ?? ""}" style="max-width:120px"></div>
     <div class="row" style="margin-top:10px"><button class="btn" onclick="$('rcptbox').innerHTML=''">Отмена</button><button class="btn primary" onclick="saveReceipt()">Сохранить</button></div>
-    <div class="muted" style="margin-top:6px">Сохранение: продукты попадут в «Дома», совпадающие пункты списка отметятся купленными${/мани/i.test(r.store) ? ", цены Мании обновятся" : ""}, сумма пойдёт в траты недели.</div></div>`;
+    <div class="muted" style="margin-top:6px">Сохранение: продукты попадут на склад, совпадающие пункты списка отметятся купленными${(window.OWN || []).some((o) => o.toLowerCase() === String(r.store).toLowerCase()) ? ", цены «" + esc(r.store) + "» обновятся" : ""}, сумма пойдёт в траты недели.</div></div>`;
 }
 window.saveReceipt = async () => {
   const body = {...RCPT, store: $("rc_store").value, date: $("rc_date").value, total: parseFloat($("rc_total").value)};
   const r = await api("api/receipt/confirm", {method: "POST", body: JSON.stringify(body)});
   $("rcptbox").innerHTML = "";
-  toast(`Сохранено ✓ В «Дома»: ${r.pantry.length}` + (r.ticked.length ? `, отмечено в списке: ${r.ticked.length}` : "") + (r.mania_prices.length ? `, цены Мании: ${r.mania_prices.length}` : ""));
+  toast(`Сохранено ✓ На склад: ${r.pantry.length}` + (r.ticked.length ? `, отмечено в списке: ${r.ticked.length}` : "") + (r.mania_prices.length ? `, цены своего магазина: ${r.mania_prices.length}` : ""));
   loadShopping();
 };
 
@@ -996,16 +1027,16 @@ async function loadPlan() {
     const shop = new Date(PLAN.shop_day + "T12:00").toLocaleDateString("ru-RU", {weekday: "long", day: "numeric", month: "long"});
     bar.style.display = "";
     bar.innerHTML = PLAN.status === "pantry"
-      ? `🛒 Готовлю закупку на <b>${esc(shop)}</b>. Шаг 1 из 2: проверь, что есть дома → <a href="#" onclick="goTab('home');return false">Дома</a>`
+      ? `🛒 Готовлю закупку на <b>${esc(shop)}</b>. Шаг 1 из 2: проверь склад → <a href="#" onclick="goTab('home');return false">Склад</a>`
       : `🛒 Закупка на <b>${esc(shop)}</b>. Шаг 2 из 2: проверь меню → <a href="#" onclick="goTab('menu');return false">Меню</a>`;
   } else bar.style.display = "none";
   $("pappr").innerHTML = PLAN && PLAN.status === "pantry"
-    ? `<button class="btn primary approve" onclick="approvePantry()">✓ Утвердить кладовую → к меню</button>` : "";
+    ? `<button class="btn primary approve" onclick="approvePantry()">✓ Утвердить склад → к меню</button>` : "";
   return PLAN;
 }
 window.approvePantry = async () => {
   PLAN = await api("api/plan", {method: "POST", body: JSON.stringify({action: "approve_pantry"})});
-  toast("Кладовая утверждена"); await loadPlan(); goTab("menu");
+  toast("Склад утверждён"); await loadPlan(); goTab("menu");
 };
 async function loadMenu() {
   await loadPlan();
@@ -1020,12 +1051,13 @@ async function loadMenu() {
   let html = `<div class="card"><div class="muted">Меню с ${esc(p.days[0].label)} по ${esc(p.days[p.days.length - 1].label)} · закупка ${new Date(p.shop_day + "T12:00").toLocaleDateString("ru-RU", {weekday: "short", day: "numeric", month: "short"})}</div>
     <div style="font-size:20px;font-weight:600">≈ ${money(p.total)} <span class="muted" style="font-size:14px;font-weight:400">из ${money(p.budget)}</span></div>
     <div class="bar"><div style="width:${p.budget ? Math.min(100, Math.round(p.total / p.budget * 100)) : 0}%;${over ? "background:var(--danger)" : ""}"></div></div>
-    <div class="muted" style="margin-top:6px">Оценка всего меню по ценам твоих магазинов (то, что уже есть дома, в список не попадёт). Нажми на блюдо — рецепт; ↻ — заменить на другое; ☰ — выбрать из списка.</div></div>`;
+    <div class="muted" style="margin-top:6px">Оценка всего меню по ценам твоих магазинов (то, что уже есть дома, в список не попадёт). Нажми на блюдо — рецепт; ↻ — заменить на другое; ☰ — выбрать любой рецепт с поиском или «ничего не готовить».</div></div>`;
   p.days.forEach((d, n) => {
     html += `<div class="card mday"><div class="dh">${esc(d.label)}</div>` +
       ["breakfast", "lunch", "dinner"].filter((m) => m in d.meals).map((m) => {
         const s = d.meals[m];
-        if (!s) return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span><span class="mn muted">—</span></div>`;
+        if (!s) return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span><span class="mn muted">— не готовим</span>
+          ${p.status !== "done" ? `<button class="xbtn" onclick="chooseDish(${n}, '${m}')" aria-label="Выбрать блюдо">☰</button>` : ""}</div>`;
         return `<div class="mrow"><span class="ml">${MEALS_RU[m]}</span>
           <span class="mn" onclick="openRecipe('${esc(s.id)}')">${esc(s.name)}${s.note ? ` <span class="muted">· ${esc(s.note)}</span>` : ""}${s.cook ? "" : ""}</span>
           <span class="mc">${s.cook ? (s.minutes ? s.minutes + " мин" : "") + (s.cost ? " · " + money(s.cost) : "") : "готово"}</span>
@@ -1054,12 +1086,27 @@ window.swapDish = async (n, meal) => {
 };
 window.chooseDish = async (n, meal) => {
   if (PLAN.status === "done") return;
-  const alts = await api(`api/plan/alternatives?n=${n}&meal=${meal}`);
-  $("dishpick").innerHTML = "";
-  $("sheettext").innerHTML = `<div style="font-weight:600;margin-bottom:8px">Выбери блюдо: ${esc(PLAN.days[n].label)}, ${MEALS_RU[meal].toLowerCase()}</div>` +
-    `<div style="max-height:55vh;overflow:auto">` + alts.map((a) => `<div class="pitem" style="cursor:pointer" onclick="pickDish(${n}, '${meal}', '${esc(a.id)}')"><span>${esc(a.name)}</span><span class="muted">${a.minutes} мин · ${money(a.cost)}</span></div>`).join("") + "</div>";
+  const alts = await api(`api/plan/alternatives?n=${n}&meal=${meal}&all=1`);
+  const render = (q) => {
+    const qq = norm(q);
+    const list = alts.filter((a) => !qq || norm(a.name).includes(qq));
+    $("altlist").innerHTML = list.map((a) => `<div class="pitem" style="cursor:pointer" onclick="pickDish(${n}, '${meal}', '${esc(a.id)}')">
+      <span>${esc(a.name)}${a.fits ? "" : ' <span class="muted">· обычно не на ' + MEALS_RU[meal].toLowerCase() + "</span>"}</span>
+      <span class="muted">${a.minutes} мин · ${money(a.cost)}</span></div>`).join("") || '<div class="muted">Не нашлось — создай рецепт во вкладке «Рецепты»</div>';
+  };
+  $("sheettext").innerHTML = `<div style="font-weight:600;margin-bottom:8px">${esc(PLAN.days[n].label)}, ${MEALS_RU[meal].toLowerCase()}</div>
+    <input id="altq" placeholder="🔍 Поиск по рецептам" autocomplete="off" style="margin-bottom:8px">
+    <div class="pitem" style="cursor:pointer;color:var(--warn)" onclick="clearDish(${n}, '${meal}')"><span>— Ничего не готовить</span><span class="muted">едим вне дома</span></div>
+    <div id="altlist" style="max-height:50vh;overflow:auto"></div>`;
   $("sheetok").style.display = "none";
   $("sheet").style.display = "flex";
+  render("");
+  $("altq").oninput = () => render($("altq").value);
+};
+window.clearDish = async (n, meal) => {
+  closeSheet();
+  await api("api/plan", {method: "POST", body: JSON.stringify({action: "clear", n, meal})});
+  loadMenu();
 };
 window.pickDish = async (n, meal, id) => {
   closeSheet(); $("sheetok").style.display = "";

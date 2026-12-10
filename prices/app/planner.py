@@ -275,21 +275,24 @@ class Planner:
                 return
             self.replace(plan, n, meal, cheaper[0]["id"], settings)
 
-    def alternatives(self, plan, n, meal, settings, cheaper_than=None, limit=12):
+    def alternatives(self, plan, n, meal, settings, cheaper_than=None, limit=12, any_meal=False):
         n, meal = self.source_slot(plan, n, meal)
         current = plan["days"][n]["meals"].get(meal) or {}
         tags = {"breakfast": {"завтрак"}, "lunch": {"суп", "второе"}, "dinner": {"второе"}}[meal]
         out = []
         for r in self.book.all():
-            if r["id"] == current.get("id") or meal not in (r.get("meals") or []) or not (set(r.get("tags") or []) & tags):
+            if r["id"] == current.get("id"):
+                continue
+            if not any_meal and (meal not in (r.get("meals") or []) or not (set(r.get("tags") or []) & tags)):
                 continue
             if not self._ok(r, settings):
                 continue
             cost = self.recipe_cost(r, self.scale_for(r, settings))
             if cheaper_than is not None and cost >= cheaper_than:
                 continue
-            out.append({"id": r["id"], "name": r["name"], "minutes": r.get("minutes"), "cost": cost})
-        out.sort(key=lambda x: x["cost"])
+            out.append({"id": r["id"], "name": r["name"], "minutes": r.get("minutes"), "cost": cost,
+                        "fits": meal in (r.get("meals") or []) and bool(set(r.get("tags") or []) & tags)})
+        out.sort(key=lambda x: (not x["fits"], x["cost"]))
         return out[:limit]
 
     def source_slot(self, plan, n, meal):

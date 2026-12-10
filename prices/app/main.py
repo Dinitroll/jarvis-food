@@ -809,12 +809,25 @@ def best_offer(hebrew):
 
 
 def recipe_full(recipe, with_prices=True):
+    from pantry import to_unit, fmt_amount  # pylint: disable=import-outside-toplevel
     out = dict(recipe)
     out["ingredients"] = []
+    home = PANTRY.items() if PANTRY else []
     for ing in recipe["ingredients"]:
         item = dict(ing)
         if with_prices and ing.get("group") not in STAPLES:
             item["offer"] = best_offer(ing.get("he"))
+        if ing.get("group") in STAPLES:
+            item["home"] = "staple"
+        else:
+            have = [h for h in home if ing.get("group") and ing["group"] in _groups_of(h["name"])]
+            if have:
+                h = have[0]
+                need = to_unit(ing.get("qty"), ing.get("unit"), h.get("unit"), ing.get("group")) if h.get("amount") is not None else None
+                item["home"] = "enough" if need is None or h["amount"] >= need * 0.9 else "short"
+                item["home_text"] = fmt_amount(h.get("amount"), h.get("unit")) if h.get("amount") is not None else "есть"
+            else:
+                item["home"] = "missing"
         out["ingredients"].append(item)
     out["photo"] = BOOK.photo_info(recipe["id"])
     return out
@@ -831,11 +844,46 @@ def shopping_items():
     return (resp or {}).get(SHOP_ENTITY, {}).get("items", [])
 
 
+_hint_cache = {"key": None, "hints": {}}
+
+
+def live_hint(name, he=None, group=None):
+    """Cheapest place to buy now, among the stores that are switched on (and own stores)."""
+    key = (meta_get("last_ok"), tuple(enabled_chains()), manual_version())
+    if _hint_cache["key"] != key:
+        _hint_cache.update(key=key, hints={})
+    ck = (name, he, group)
+    if ck not in _hint_cache["hints"]:
+        he = he or vocab.lookup(name)
+        entry = {"he": he, "group": group or next(iter(_groups_of(name)), None), "name": name}
+        _hint_cache["hints"][ck] = store_hint(entry, get_settings()) if (he or entry["group"]) else ""
+    return _hint_cache["hints"][ck]
+
+
+def _groups_of(name):
+    from recipes import parse_have as _ph  # pylint: disable=import-outside-toplevel
+    return _ph(name)[0]
+
+
+def manual_version():
+    with db() as conn:
+        row = conn.execute("SELECT COUNT(*) AS n, MAX(updated) AS u FROM manual").fetchone()
+    return (row["n"], row["u"])
+
+
 def item_descriptions(items):
     notes = meta_get("item_desc", {}) or {}
     for item in items:
-        if not item.get("description") and notes.get(item["summary"]):
-            item["description"] = notes[item["summary"]]
+        if item.get("description"):
+            continue
+        note = notes.get(item["summary"])
+        if isinstance(note, str):  # older entries: "Store, от X ₪ · меню: …"
+            src = re.search(r"((?:для|меню):.*)$", note)
+            note = {"src": src.group(1) if src else ""}
+        note = note or {}
+        name = item["summary"].split(" — ")[0]
+        hint = live_hint(name, note.get("he"), note.get("group")) if item.get("status") != "completed" else ""
+        item["description"] = " · ".join(x for x in (hint, note.get("src")) if x)
     return items
 
 
@@ -856,14 +904,15 @@ def enrich_items(items):
     return items
 
 
-def shopping_add(text, description=None):
-    """Add to the HA list. HA's own shopping list can't hold a description,
-    so the hint (store, dish) is kept here, keyed by the item text."""
+def shopping_add(text, description=None, meta=None):
+    """Add to the HA list. HA's own shopping list can't hold a description, so the
+    item's source (dish) and Hebrew search word are kept here; the store hint is
+    worked out fresh each time from the stores that are on now."""
     HA.call_service("todo", "add_item", {"item": text}, {"entity_id": SHOP_ENTITY})
-    if description:
+    if description or meta:
         with _shop_lock:
             notes = meta_get("item_desc", {}) or {}
-            notes[text] = description
+            notes[text] = meta or {"src": description}
             if len(notes) > 500:
                 notes = dict(list(notes.items())[-300:])
             meta_set("item_desc", notes)
@@ -1036,12 +1085,13 @@ def confirm_receipt(data):
         if PANTRY.add(name, qty="" if amount is not None else qty, source=f"чек {store}".strip(),
                       price=to_float(it.get("price")), amount=amount, unit=unit, size=it.get("size") if unit == "шт" else None):
             to_pantry.append(name)
-        if "мани" in store.lower() and it.get("ru") and it["ru"] != "?":
+        own = [x.lower() for x in (meta_get("own_stores", ["Мания"]) or [])]
+        if (store.lower() in own or "мани" in store.lower()) and it.get("ru") and it["ru"] != "?":
             unit = it.get("unit") or "шт"
             price = to_float(it.get("unit_price")) or (
                 (to_float(it.get("price")) or 0) / (to_float(it.get("qty")) or 1))
             if price:
-                manual_set(it["ru"], round(price, 2), unit, "Мания")
+                manual_set(it["ru"], round(price, 2), unit, store if store.lower() in own else "Мания")
                 mania.append(it["ru"])
     ticked = []
     if HA is not None:
@@ -1170,16 +1220,22 @@ def plan_swap(n, meal, recipe_id=None):
 def store_hint(entry, settings):
     offer = best_offer(entry.get("he"))
     hint = f"{offer['chain']}, от {offer['price']:g} ₪" if offer else ""
-    if settings.get("use_mania_for_meat") and entry.get("group") in MEAT_GROUPS_SHOP:
+    best_price = offer["price"] if offer else None
+    # own stores (prices entered by hand or from their receipts)
+    groups = {entry.get("group")} - {None} or _groups_of(entry.get("name") or "")
+    if groups and (settings.get("use_mania_for_meat", True) or not groups & MEAT_GROUPS_SHOP):
         with db() as conn:
-            manual = [dict(r) for r in conn.execute("SELECT * FROM manual WHERE store='Мания'")]
-        name_groups = {entry.get("group")}
+            manual = [dict(r) for r in conn.execute("SELECT * FROM manual")]
+        per = PLANNER.unit_price(entry.get("he")) if PLANNER and entry.get("he") else None
         for m in manual:
-            from recipes import parse_have as _ph  # pylint: disable=import-outside-toplevel
-            if _ph(m["name"])[0] & name_groups:
-                per_kg = PLANNER.unit_price(entry.get("he"))
-                if not per_kg or per_kg[1] != "кг" or m["price"] <= per_kg[0]:
-                    hint = f"Мания, {m['price']:g} ₪/{m['unit']}"
+            if not (_groups_of(m["name"]) & groups):
+                continue
+            cheaper = (not offer) or (per and per[1] == "кг" and m["unit"] == "кг" and m["price"] <= per[0]) \
+                or (m["unit"] != "кг" and best_price and m["price"] <= best_price) \
+                or (groups & MEAT_GROUPS_SHOP and settings.get("use_mania_for_meat", True) and m["unit"] == "кг"
+                    and (not per or per[1] != "кг" or m["price"] <= per[0]))
+            if cheaper:
+                hint = f"{m['store']}, {m['price']:g} ₪/{m['unit']}"
                 break
     return hint
 
@@ -1196,9 +1252,8 @@ def plan_approve_menu():
         if title.lower() in existing:
             continue
         text = f"{title} — {entry['amount_text']}" if entry.get("amount_text") else title
-        hint = store_hint(entry, settings)
-        desc = (hint + " · " if hint else "") + "меню: " + ", ".join(entry["dishes"][:3])
-        shopping_add(text, desc)
+        shopping_add(text, meta={"src": "меню: " + ", ".join(entry["dishes"][:3]), "he": entry.get("he"),
+                                 "group": entry.get("group")})
         added.append(text)
     plan.update(status="done", approved=now_iso(), list=added)
     save_plan(plan)
@@ -1306,11 +1361,8 @@ def shopping_recipe(recipe):
         if name.lower() in open_items:
             continue
         qty = f"{ing['qty']} {ing['unit']}".strip() if ing.get("qty") else ""
-        offer = best_offer(ing.get("he"))
-        desc = f"для: {recipe['name']}"
-        if offer:
-            desc = f"{offer['chain']}, от {offer['price']:g} ₪ · " + desc
-        shopping_add(f"{name} — {qty}" if qty else name, desc)
+        shopping_add(f"{name} — {qty}" if qty else name,
+                     meta={"src": f"для: {recipe['name']}", "he": ing.get("he"), "group": ing.get("group")})
         added.append(name)
     return added
 
@@ -1670,7 +1722,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, get_plan() or {})
             if url.path == "/api/plan/alternatives":
                 plan = get_plan()
-                return self._send(200, PLANNER.alternatives(plan, int(qs.get("n", 0)), qs.get("meal", "dinner"), get_settings(), limit=40))
+                return self._send(200, PLANNER.alternatives(plan, int(qs.get("n", 0)), qs.get("meal", "dinner"), get_settings(),
+                                                            limit=300, any_meal=bool(qs.get("all"))))
             if url.path == "/api/search":
                 return self._send(200, search(qs.get("q", ""), int(qs.get("limit", 15))))
             if url.path == "/api/stores":
@@ -1679,7 +1732,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, [dict(r) for r in conn.execute(sql + " ORDER BY chain, city, store_id")])
             if url.path == "/api/manual":
                 with db() as conn:
-                    return self._send(200, [dict(r) for r in conn.execute("SELECT * FROM manual ORDER BY store, name")])
+                    rows = [dict(r) for r in conn.execute("SELECT * FROM manual ORDER BY store, name")]
+                stores = list(dict.fromkeys((meta_get("own_stores", ["Мания"]) or []) + [r["store"] for r in rows]))
+                return self._send(200, {"stores": stores, "items": rows})
             if url.path == "/api/files":
                 names = meta_get("files_" + qs.get("chain", "osherad"), []) or []
                 match = qs.get("match", "").lower()
@@ -1709,6 +1764,17 @@ class Handler(BaseHTTPRequestHandler):
                         current[key] = value
                 meta_set("settings", current)
                 return self._send(200, current)
+            if url.path == "/api/own_stores":
+                stores = meta_get("own_stores", ["Мания"]) or []
+                name = (data.get("add") or "").strip()
+                if name and name not in stores:
+                    stores.append(name)
+                if data.get("remove"):
+                    stores = [x for x in stores if x != data["remove"]]
+                    with _db_lock, db() as conn:
+                        conn.execute("DELETE FROM manual WHERE store=?", (data["remove"],))
+                meta_set("own_stores", stores)
+                return self._send(200, {"stores": stores})
             if url.path == "/api/manual":
                 try:
                     return self._send(200, manual_set(data.get("name") or "", data.get("price"),
@@ -1733,6 +1799,18 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(200, save_plan(plan))
                     if act == "swap":
                         return self._send(200, plan_swap(int(data["n"]), data["meal"], data.get("id")))
+                    if act == "clear":
+                        plan = get_plan()
+                        n, meal = PLANNER.source_slot(plan, int(data["n"]), data["meal"])
+                        old = plan["days"][n]["meals"].get(meal)
+                        plan["days"][n]["meals"][meal] = None
+                        if old:  # leftovers of a removed dish go too
+                            for d in plan["days"][n + 1:]:
+                                for m2, s2 in d["meals"].items():
+                                    if s2 and s2["id"] == old["id"] and not s2.get("cook"):
+                                        d["meals"][m2] = None
+                        PLANNER.price(plan, get_settings())
+                        return self._send(200, save_plan(plan))
                     if act == "approve_menu":
                         return self._send(200, {**plan_approve_menu(), "plan": get_plan()})
                     if act == "rebuild_list":
