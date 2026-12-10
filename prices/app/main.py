@@ -1380,6 +1380,24 @@ class Handler(BaseHTTPRequestHandler):
                 if not path:
                     return self._send(404, {"error": "нет значка"})
                 return self._send_path(path, "image/png")
+            if url.path == "/api/vision_selftest":
+                started = time.time()
+                try:
+                    src = BOOK.ensure_photo("borsch")
+                    folder = os.path.join(MEDIA_DIR, "jarvis_food", "receipts")
+                    os.makedirs(folder, exist_ok=True)
+                    with open(src, "rb") as fh, open(os.path.join(folder, "selftest.jpg"), "wb") as out:
+                        out.write(fh.read())
+                    resp = HA.call_service("ai_task", "generate_data", {
+                        "task_name": "vision selftest", "entity_id": ai_task_entity(),
+                        "instructions": 'Что за блюдо на фото? Ответь JSON {"dish": "..."}',
+                        "attachments": [{"media_content_id": "media-source://media_source/local/jarvis_food/receipts/selftest.jpg",
+                                         "media_content_type": "image/jpeg"}]}, return_response=True, timeout=90)
+                    out = {"ok": True, "answer": (resp or {}).get("data")}
+                except Exception as exc:  # pylint: disable=broad-except
+                    out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                out["seconds"] = round(time.time() - started, 1)
+                return self._send(200, out)
             if url.path == "/api/stt_selftest":
                 import struct  # pylint: disable=import-outside-toplevel
                 pcm = b"".join(struct.pack("<h", 0) for _ in range(16000))
