@@ -1309,6 +1309,42 @@ def _pairzon_text(final_url):
     return "\n".join(lines)
 
 
+def import_receipt_from_checks(receipt):
+    """A grocery receipt read by the «Чеки» app: stock, shopping list, spending — once per receipt."""
+    from planner import parse_pack  # pylint: disable=import-outside-toplevel
+    done = meta_get("imported_receipts", []) or []
+    if receipt.get("id") in done:
+        return {"skipped": "уже загружен"}
+    items = []
+    for it in receipt.get("items") or []:
+        qty = to_float(it.get("qty")) or 1
+        amount, unit, size = None, None, None
+        if it.get("unit") == "кг":
+            amount, unit = qty, "кг"
+        elif it.get("code"):
+            with db() as conn:
+                row = conn.execute("SELECT name, qty, unit, weighted FROM items WHERE code=? LIMIT 1",
+                                   (str(it["code"]),)).fetchone()
+            pk = parse_pack(row["qty"], row["unit"], row["name"]) if row and not row["weighted"] else None
+            if pk:
+                amount, unit, size = round(qty * pk[0], 3), pk[1], fmt_amount(*pk)
+        if amount is None:
+            pk = parse_pack(None, None, it.get("he") or "")
+            if pk:
+                amount, unit, size = round(qty * pk[0], 3), pk[1], fmt_amount(*pk)
+        ru = it.get("ru") or ""
+        cat = vocab.category_of(ru) if ru else vocab.category_of(it.get("he") or "")
+        items.append({"he": it.get("he"), "ru": ru, "qty": qty, "unit": it.get("unit") or "шт", "price": it.get("price"),
+                      "amount": amount, "amount_unit": unit, "size": size, "category": cat,
+                      "food": cat in vocab.FOOD_CATEGORIES or cat == "Другое"})
+    result = confirm_receipt({"store": receipt.get("store"), "date": receipt.get("date"), "total": receipt.get("total"),
+                              "items": [i for i in items if i["food"]]})
+    done.append(receipt.get("id"))
+    meta_set("imported_receipts", done[-500:])
+    result.pop("spending", None)
+    return result
+
+
 def receipt_matches(items, date=None):
     """What each receipt line means for the shopping list: tick / correct the amount / new."""
     if receipt_is_old(date):
@@ -1822,6 +1858,8 @@ def jarvis_action(action, data):
             out["note"] = "точного совпадения нет, вот похожее"
             out["similar"] = pack(res["related"][:5])
         return out
+    if action == "import_receipt":
+        return import_receipt_from_checks(data.get("receipt") or {})
     if action == "mania_price":
         default_store = (meta_get("own_stores", ["Мания"]) or ["Мания"])[0]
         return manual_set(data.get("name", ""), data.get("price"), data.get("unit") or "кг", data.get("store") or default_store)
