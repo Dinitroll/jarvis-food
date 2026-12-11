@@ -87,6 +87,8 @@
   .mic { flex: none; width: 44px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 10px; font-size: 20px; cursor: pointer; }
   .mic.rec { background: var(--danger); color: #fff; border-color: var(--danger); animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: .6; } }
+  .spin { display: inline-block; width: 16px; height: 16px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   form { position: relative; }
   .acbox { position: absolute; left: 0; right: 0; top: 100%; margin-top: 4px; background: var(--card); border: 1px solid var(--line);
     border-radius: 10px; z-index: 5; overflow: hidden; box-shadow: 0 6px 18px rgba(0,0,0,.12); }
@@ -746,11 +748,33 @@ function renderGrid() {
   if (q.length >= 3 && !list.some((r) => norm(r.name) === q)) {
     html += `<div class="card" style="grid-column:1/-1">
       <div>${list.length ? "Нет точно такого? " : ""}«${esc($("rsearch").value.trim())}» ${list.length ? "" : "нет в базе."}</div>
-      <button class="btn primary" style="width:100%;margin-top:8px" id="genbtn" onclick="generateRecipe()">✨ Создать рецепт с ИИ</button>
+      <button class="btn primary" style="width:100%;margin-top:8px" id="genbtn" onclick="generateRecipe()"${GEN ? " disabled" : ""}>${GEN ? '<span class="spin"></span> Пишу рецепт…' : "✨ Создать рецепт с ИИ"}</button>
       <div class="muted" style="margin-top:6px">Claude напишет рецепт под твою семью и технику, подберёт продукты из израильских магазинов и фото. Рецепт сохранится в «мои».</div></div>`;
   }
   $("rgrid").innerHTML = html || '<div class="empty">Пусто</div>';
 }
+let GEN = null;  // recipe being written by AI: {name, t0, timer}
+window.generateRecipe = async () => {
+  const name = $("rsearch").value.trim(); if (!name || GEN) return;
+  const stages = ["Думаю над рецептом", "Подбираю продукты", "Ищу их в израильских магазинах", "Расписываю шаги", "Почти готово"];
+  GEN = {name, t0: Date.now()};
+  const paint = () => {
+    const b = $("genbtn"); if (!b || !GEN) return;
+    const sec = Math.round((Date.now() - GEN.t0) / 1000);
+    b.disabled = true;
+    b.innerHTML = `<span class="spin"></span> ${stages[Math.min(stages.length - 1, Math.floor(sec / 9))]}… ${sec} с`;
+  };
+  paint(); GEN.timer = setInterval(paint, 1000);
+  try {
+    const r = await api("api/recipes/generate", {method: "POST", body: JSON.stringify({name})});
+    clearInterval(GEN.timer); GEN = null;
+    $("rsearch").value = ""; await loadRecipes(); openRecipe(r.id); toast("Рецепт сохранён в «мои» ✓");
+  } catch (e) {
+    clearInterval(GEN.timer); GEN = null;
+    const b = $("genbtn"); if (b) { b.disabled = false; b.textContent = "✨ Попробовать ещё раз"; }
+    toast("Не получилось: " + e.message);
+  }
+};
 function rcard(r, extra = "") {
   return `<div class="rcard" onclick="openRecipe('${esc(r.id)}')"><img loading="lazy" src="${photoUrl(r.id)}" alt="" onerror="this.style.visibility='hidden'">` +
     `<div class="t">${esc(r.name)}</div><div class="m muted">${r.minutes} мин · ${r.days > 1 ? "на " + r.days + " дня" : r.servings + " порц."}` +
