@@ -1483,12 +1483,35 @@ def ai_task_entity():
     entity = os.environ.get("AI_TASK_ENTITY")
     if entity:
         return entity
-    states = HA.request({"type": "get_states"})
-    entity = next((st["entity_id"] for st in states
-                   if st["entity_id"].startswith("ai_task.") and st["state"] != "unavailable"), None)
+    entity = pick_ai_task(HA.request({"type": "get_states"}))
     if not entity:
         raise RuntimeError("в Home Assistant нет ИИ-задач (AI Task)")
     return entity
+
+
+def pick_ai_task(states):
+    """The everyday AI task: skip Jarvis's slow «думает» entity (web search) when another one exists."""
+    ids = sorted(st["entity_id"] for st in states
+                 if st["entity_id"].startswith("ai_task.") and st["state"] != "unavailable")
+    plain = [e for e in ids if e not in smart_entities()]
+    return (plain or ids or [None])[0]
+
+
+def smart_entities():
+    try:
+        with open(os.path.join(os.environ.get("MEDIA_DIR", "/media"), "jarvis", "shared.json"), encoding="utf-8") as fh:
+            shared = json.load(fh)
+    except (OSError, ValueError):
+        shared = {}
+    return set(shared.get("smart_entities") or ["ai_task.dzharvis_dumaet"])
+
+
+def jarvis_shared():
+    try:
+        with open(os.path.join(os.environ.get("MEDIA_DIR", "/media"), "jarvis", "shared.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
 
 
 def parse_ai_json(raw):
@@ -1526,8 +1549,11 @@ def notify(message, title="Джарвис"):
     sent = []
     for target in targets:
         try:
-            HA.call_service("notify", target, {"title": title, "message": message,
-                                               "data": {"url": ingress_url(), "clickAction": ingress_url()}})
+            extra = {"url": ingress_url(), "clickAction": ingress_url(), "group": "jarvis-food"}
+            shared = jarvis_shared()
+            if shared.get("avatar_url"):
+                extra["image"] = shared["avatar_url"]
+            HA.call_service("notify", target, {"title": title, "message": message, "data": extra})
             sent.append(target)
         except Exception as exc:  # pylint: disable=broad-except
             log.warning("notify %s failed: %s", target, exc)
@@ -1807,9 +1833,7 @@ def generate_recipe(name):
 "steps": [{{"text": "шаг по-русски, коротко и понятно", "timer": минут ожидания в этом шаге или 0}}]}}"""
     entity = os.environ.get("AI_TASK_ENTITY")
     if not entity:
-        states = HA.request({"type": "get_states"})
-        entity = next((st["entity_id"] for st in states
-                       if st["entity_id"].startswith("ai_task.") and st["state"] != "unavailable"), None)
+        entity = pick_ai_task(HA.request({"type": "get_states"}))
     if not entity:
         raise RuntimeError("в Home Assistant нет ИИ-задач (AI Task)")
     resp = HA.call_service("ai_task", "generate_data",
@@ -1966,11 +1990,45 @@ def jarvis_action(action, data):
         days = int(data.get("days") or 7)
         since = (datetime.datetime.now() - datetime.timedelta(days=days)).isoformat(timespec="seconds")
         return [f"{h['bought_at'][:10]}: {h['summary']}" for h in shopping_history() if h["bought_at"] >= since]
+    if action == "briefing":
+        return briefing()
     if action == "status":
         st = status()
         return {"last_ok": st["last_ok"], "items": st["items_total"],
                 "stores": [f"{s['chain']} {s['name']}" for s in st["selected_stores"]]}
     return {"error": f"неизвестное действие {action}"}
+
+
+def briefing():
+    """Everything Jarvis needs for the morning summary and the evening defrost hint."""
+    plan = get_plan() or {}
+    items = PANTRY.items()
+    fresh_first = sorted(items, key=lambda i: bool(i.get("frozen")))
+    today = datetime.date.today()
+    out = {"plan_status": {"pantry": "ждёт проверки кладовой", "menu": "ждёт утверждения меню",
+                           "done": "утверждено"}.get(plan.get("status"), "плана нет"),
+           "shop_day": plan.get("shop_day")}
+    for key, date in (("today", today), ("tomorrow", today + datetime.timedelta(days=1))):
+        meals, defrost = {}, []
+        day = next((d for d in plan.get("days", []) if d.get("date") == date.isoformat()), None)
+        for meal, slot in ((day or {}).get("meals") or {}).items():
+            if not slot:
+                continue
+            meals[MEAL_NAMES.get(meal, meal)] = slot.get("name")
+            recipe = BOOK.get(slot.get("id")) if slot.get("id") else None
+            if recipe and slot.get("cook", True):
+                for it in [i for i in PANTRY.uses(recipe, fresh_first) if i.get("frozen")]:
+                    defrost.append({"product": it["name"], "dish": recipe["name"], "meal": MEAL_NAMES.get(meal, meal)})
+        out[key] = meals
+        out[f"defrost_{key}"] = defrost
+    out["expiring"] = [{"product": i["name"], "days_left": i["days_left"]} for i in items
+                       if not i.get("frozen") and i.get("days_left") is not None and i["days_left"] <= 1
+                       and (i.get("amount") is None or i["amount"] > 0)]
+    try:
+        out["shopping_left"] = len([x for x in shopping_items() if x.get("status") != "completed"])
+    except Exception:  # pylint: disable=broad-except
+        out["shopping_left"] = None
+    return out
 
 
 def on_jarvis_event(data):

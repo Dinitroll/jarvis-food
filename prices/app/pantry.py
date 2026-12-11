@@ -331,6 +331,27 @@ class Pantry:
                 break
         return log
 
+    def uses(self, recipe, items=None):
+        """Stock items the recipe would take (same matching as write-off)."""
+        items = self.items() if items is None else items
+        found = []
+        for ing in recipe.get("ingredients") or []:
+            name = ing.get("name") or ""
+            if ing.get("group") in NOT_WRITTEN_OFF or re.search(r"\bсоль\b|перец молот|специ|приправ|\bвода\b|лавров", name.lower()):
+                continue
+            ing_he = vocab.lookup(name)
+            ing_groups, _ = parse_have(name)
+            if ing.get("group"):
+                ing_groups.add(ing["group"])
+            for it in items:
+                groups, _ = parse_have(it["name"])
+                if (ing_groups & groups) or (ing_he and vocab.lookup(it["name"]) == ing_he) \
+                        or (vocab.canonical(it["name"]) or it["name"]).lower() == (vocab.canonical(name) or name).lower():
+                    if it not in found:
+                        found.append(it)
+                    break
+        return found
+
     def flag_check(self, item_id):
         with self.lock, self.db() as conn:
             conn.execute("UPDATE pantry SET estimated=2 WHERE id=?", (item_id,))
