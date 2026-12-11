@@ -1533,7 +1533,12 @@ MEAT_GROUPS_SHOP = {"говядина", "курица", "фарш"}
 
 def ingress_url():
     slug = os.environ.get("APP_SLUG") or socket.gethostname().replace("-", "_", 1)
-    return f"/{slug}"  # the sidebar panel: opens the app inside HA (the /hassio/ingress/ path does not on iPhone)
+    return f"/{slug}"  # the sidebar panel
+
+
+def open_url():
+    """What a tapped notification opens: the iPhone app's own deep link (a plain path shows the last page instead)."""
+    return "homeassistant://navigate" + ingress_url()
 
 
 def notify(message, title="Джарвис"):
@@ -1549,7 +1554,7 @@ def notify(message, title="Джарвис"):
     sent = []
     for target in targets:
         try:
-            extra = {"url": ingress_url(), "clickAction": ingress_url(), "group": "jarvis-food"}
+            extra = {"url": open_url(), "clickAction": ingress_url(), "group": "jarvis-food"}
             shared = jarvis_shared()
             if shared.get("avatar_url"):
                 extra["image"] = shared["avatar_url"]
